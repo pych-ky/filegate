@@ -1,3 +1,4 @@
+// Bounded disk accounting for update artifacts and runtime resources.
 package update
 
 import (
@@ -30,6 +31,7 @@ type usageTotal struct {
 	seen       map[usageIdentity]string
 }
 
+// usageRules builds file-size limits with pending names for applicable records.
 func usageRules(limits map[string]int64, pending bool) map[string]usageRule {
 	rules := make(map[string]usageRule, 2*len(limits))
 	for name, limit := range limits {
@@ -41,6 +43,7 @@ func usageRules(limits map[string]int64, pending bool) map[string]usageRule {
 	return rules
 }
 
+// file checks and accounts for one file or socket in the runtime tree.
 func (u *usageTotal) file(fd int, directory, name string, info unix.Stat_t, rule usageRule, management bool) error {
 	if info.Uid != uint32(os.Getuid()) || info.Size < 0 || info.Size > rule.limit || info.Blocks < 0 || info.Blocks > math.MaxInt64/512 {
 		return Invalid
@@ -101,6 +104,7 @@ func (u *usageTotal) file(fd int, directory, name string, info unix.Stat_t, rule
 	return nil
 }
 
+// directory checks a directory's identity and accounts for its authorized entries.
 func (u *usageTotal) directory(path string, expected *usageIdentity, rules map[string]usageRule, children map[string]bool,
 	visit func(int, string, unix.Stat_t) (bool, error)) error {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -155,6 +159,7 @@ func (u *usageTotal) directory(path string, expected *usageIdentity, rules map[s
 	return nil
 }
 
+// usageRecord reads a bounded record used to bind runtime disk accounting.
 func usageRecord(path string, maximum int64, target any) (bool, error) {
 	body, err := runtimeRead(path, maximum)
 	if errors.Is(err, os.ErrNotExist) {
@@ -172,6 +177,7 @@ func usageRecord(path string, maximum int64, target any) (bool, error) {
 	return true, nil
 }
 
+// runtimeWritten returns the runtime bytes counted against the update budget.
 func runtimeWritten(directory string, requested runtimeRequest) (int64, error) {
 	written, err := measureRuntimeWritten(directory, requested)
 	if err != nil {
@@ -180,6 +186,7 @@ func runtimeWritten(directory string, requested runtimeRequest) (int64, error) {
 	return written, nil
 }
 
+// runtimeOutputRules returns the approved output filenames with their accounting limits.
 func runtimeOutputRules() map[string]usageRule {
 	limits := map[string]int64{"runner.lock": 0, "network.lock": 0, "final.json": 1 << 20, "final-accepted.json": 1024,
 		"candidate-directory-intent.json": 4096, "candidate-directory.json": 4096, "candidates.json": 16384,
@@ -205,12 +212,14 @@ func runtimeOutputRules() map[string]usageRule {
 	return rules
 }
 
+// runtimeWatchdogRules returns the approved watchdog files with their accounting limits.
 func runtimeWatchdogRules() map[string]usageRule {
 	return usageRules(map[string]int64{"config.json": 65536, "watchdog.plist": 65536, "guardian-result.json": 65536,
 		"events.jsonl": 4 << 20, "producer-source.json": 1 << 20, "producer-source.json.pending": 1 << 20, "integrated_watchdog.m": 1 << 20,
 		"results.json": 16 << 20, "results.json.pending": 16 << 20, "launch-result.json": 16 << 20, "launch-result.json.pending": 16 << 20}, false)
 }
 
+// measureRuntimeWritten validates and measures charged bytes across the update directories.
 func measureRuntimeWritten(directory string, requested runtimeRequest) (int64, error) {
 	if requested.Profile != normalRuntimeProfile || requested.FixtureOnly || requested.Attempt.ReservedBytes != WorkspaceReservation ||
 		filepath.Base(directory) != requested.AttemptID || requested.Attempt.ID != requested.AttemptID || !filepath.IsAbs(directory) {
@@ -246,6 +255,7 @@ func measureRuntimeWritten(directory string, requested runtimeRequest) (int64, e
 	return u.written, nil
 }
 
+// candidates accounts for candidate definition files and their ownership records.
 func (u *usageTotal) candidates(out, id string) error {
 	var owner candidateDirectory
 	known, err := usageRecord(filepath.Join(out, "candidate-directory.json"), 4096, &owner)
@@ -270,6 +280,7 @@ func (u *usageTotal) candidates(out, id string) error {
 		return Invalid
 	}
 	seen, total := map[string]usageIdentity{}, int64(0)
+	// Check each candidate against its recorded ownership and account for its allocated bytes.
 	return u.directory(path, &usageIdentity{owner.Device, owner.Inode}, nil, nil, func(fd int, name string, info unix.Stat_t) (bool, error) {
 		base := strings.TrimSuffix(name, ".pending")
 		key := usageIdentity{uint64(info.Dev), info.Ino}
@@ -336,6 +347,7 @@ func (u *usageTotal) candidates(out, id string) error {
 	})
 }
 
+// external checks and accounts for artifacts in the external runtime directories.
 func (u *usageTotal) external(out string, requested runtimeRequest) error {
 	var preparation struct {
 		Schema      int           `json:"schema"`
@@ -364,6 +376,7 @@ func (u *usageTotal) external(out string, requested runtimeRequest) error {
 		}
 		rules := usageRules(map[string]int64{"prepared.json": 1 << 20, "normal-exchange.json": 1 << 20, "normal-exchange.json.pending": 1 << 20}, false)
 		rules["channel.sock"] = usageRule{socket: true}
+		// Apply the dedicated accounting rules to the preparation raw file.
 		if err = u.directory(preparation.Directory, &preparation.Identity, rules, nil, func(fd int, name string, info unix.Stat_t) (bool, error) {
 			if name != "work.raw" {
 				return false, nil
@@ -417,6 +430,7 @@ func (u *usageTotal) external(out string, requested runtimeRequest) error {
 	return u.directory(native.Directory, &usageIdentity{owner.Device, owner.Inode}, rules, nil, nil)
 }
 
+// usageTemporary checks the path naming constraints for an owned runtime temporary directory.
 func usageTemporary(path, prefix string) bool {
 	return filepath.Dir(path) == "/private/tmp" && regexp.MustCompile("^"+regexp.QuoteMeta(prefix)+"[0-9a-f]{32}$").MatchString(filepath.Base(path))
 }

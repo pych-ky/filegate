@@ -1,3 +1,4 @@
+// Scan execution, progress reporting and recovery on the host.
 package hostvm
 
 import (
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -30,10 +32,12 @@ type scanBroker struct {
 	received, monitored     chan struct{}
 }
 
+// newScanBroker starts the local scan broker and its monitor.
 func newScanBroker(parent context.Context) *scanBroker {
 	ctx, cancel := context.WithCancel(parent)
 	b := &scanBroker{ctx: ctx, cancel: cancel, last: time.Now(), received: make(chan struct{}), monitored: make(chan struct{})}
 	go b.receive()
+	// Cancel the scan broker when heartbeats stop.
 	go func() {
 		defer close(b.monitored)
 		ticker := time.NewTicker(200 * time.Millisecond)
@@ -55,6 +59,8 @@ func newScanBroker(parent context.Context) *scanBroker {
 	}()
 	return b
 }
+
+// receive handles incoming scan broker messages.
 func (b *scanBroker) receive() {
 	defer close(b.received)
 	pending := []byte{}
@@ -109,6 +115,8 @@ func (b *scanBroker) receive() {
 		b.cancel()
 	}
 }
+
+// close closes the broker and releases its resources.
 func (b *scanBroker) close() {
 	b.mu.Lock()
 	b.closed = true
@@ -117,6 +125,8 @@ func (b *scanBroker) close() {
 	<-b.received
 	<-b.monitored
 }
+
+// event records a scan broker event.
 func (b *scanBroker) event(event Object) {
 	body, e := Encoded(event)
 	if e != nil {
@@ -127,15 +137,23 @@ func (b *scanBroker) event(event Object) {
 		b.cancel()
 	}
 }
+
+// state reads report readiness and acceptance together.
 func (b *scanBroker) state() (bool, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.ready, b.accepted
 }
+
+// reportReady marks the scan report ready.
 func (b *scanBroker) reportReady() { b.mu.Lock(); b.ready = true; b.mu.Unlock() }
+
+// scanSummary creates the initial summary for a scan request.
 func scanSummary(req Object) Object {
 	return Object{"schema": 1, "job_id": req["job_id"], "attempt_id": req["attempt_id"], "passed": false, "report_sha256": nil, "report_accepted": false, "termination": Object{"all_exited": false, "identity_verified": false, "stop_failed": true, "reason_code": "INCOMPLETE_REQUIRED_CHECKS"}, "raw_reclaimed": false, "vm_slot_finalized": false, "reservation_charge_bytes": RawBytes, "native_evidence": nil, "product_enabled": false, "stage0_gate_passed": false}
 }
+
+// validateOutput checks the requested output location.
 func validateOutput(out string) error {
 	actual, e := filepath.EvalSymlinks(out)
 	if e != nil || actual != out || !filepath.IsAbs(out) || filepath.Clean(out) != out {
@@ -151,6 +169,8 @@ func validateOutput(out string) error {
 	}
 	return nil
 }
+
+// cleanScan reclaims a scan's resources and records the result.
 func (r *Runtime) cleanScan(out string, req Object) (Object, string, error) {
 	var native Object
 	var e error
@@ -207,6 +227,8 @@ func (r *Runtime) cleanScan(out string, req Object) (Object, string, error) {
 	proof, _, e := Read(filepath.Join(out, "stop-proof.json"), ControlLimit)
 	return evidence, Str(proof, "kind"), e
 }
+
+// recoverScan recovers the saved scan attempt.
 func (r *Runtime) recoverScan(out string, req, summary Object) error {
 	producer, e := r.RecoveryLock(out, req, ScanProfile)
 	if e != nil {
@@ -244,6 +266,8 @@ func (r *Runtime) recoverScan(out string, req, summary Object) error {
 	_, e = WriteOnce(filepath.Join(out, "recovery-results.json"), summary)
 	return e
 }
+
+// executeScan runs a scan and records its progress and outcome.
 func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary Object) (returned error) {
 	resources, e := r.ResourceIntent(o.out, req, ScanProfile)
 	if e != nil {
@@ -280,6 +304,7 @@ func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary O
 		return e
 	}
 	launched := false
+	// Recover an interrupted scan preparation.
 	defer func() {
 		if !launched && !missing(filepath.Join(o.out, "preparation-owner.json")) {
 			evidence, e := r.Cleanup(o.out, req, nil, ScanProfile, nil)
@@ -335,7 +360,9 @@ func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary O
 	}
 	broker.event(Object{"event": "INSPECTING", "raw_allocated_bytes": RawBytes})
 	marked, acknowledged, progressSequence := false, false, 0
+	// Record the current scan observation and propagate its result.
 	progress := func(observation Object) error {
+		// Process the launch milestone before recording progress.
 		err := func() error {
 			if Bool(observation, "qemu_started") && !marked {
 				ready := firstEvent(objectsFromList(observation["broker_events"]), "MONITOR_READY")
@@ -347,9 +374,9 @@ func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary O
 				}
 				marked = true
 			}
-			ready, accepted := broker.state()
+			ready, _ := broker.state()
 			for !ready && progressSequence < 3 {
-				path := filepath.Join(run, "product-progress-"+itoa(progressSequence+1)+".json")
+				path := filepath.Join(run, "product-progress-"+strconv.Itoa(progressSequence+1)+".json")
 				if missing(path) {
 					break
 				}
@@ -398,7 +425,7 @@ func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary O
 				broker.reportReady()
 				broker.event(Object{"event": "REPORT_READY", "report_path": report})
 			}
-			_, accepted = broker.state()
+			_, accepted := broker.state()
 			if accepted && !acknowledged && broker.ctx.Err() == nil {
 				if _, e := WriteNew(filepath.Join(run, "product-accepted.json"), Object{"job_id": req["job_id"], "attempt_id": req["attempt_id"], "report_sha256": summary["report_sha256"]}); e != nil {
 					return e
@@ -470,6 +497,8 @@ func (r *Runtime) executeScan(ctx context.Context, o scanOptions, req, summary O
 	summary["passed"] = Bool(native, "passed") && Bool(summary, "report_accepted") && Bool(summary, "raw_reclaimed") && Bool(summary, "vm_slot_finalized") && definitionSame && fixtureDefinitionsSame && baseSHA == Str(Map(prepared, "images_before"), "base")
 	return nil
 }
+
+// RunScan dispatches host scan and recovery commands.
 func RunScan(args []string) (int, error) {
 	var o scanOptions
 	flags := flag.NewFlagSet("filegate-vm", flag.ContinueOnError)

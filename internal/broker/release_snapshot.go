@@ -1,3 +1,4 @@
+// Per-request evidence and identity observations for release decisions.
 package broker
 
 import (
@@ -48,15 +49,18 @@ type scanReleaseSnapshot struct {
 	QEMURuntime *qemuruntime.Manifest `json:"qemu_runtime,omitempty"`
 }
 
+// releaseDigest computes the release evidence digest.
 func releaseDigest(body []byte) string {
 	digest := sha256.Sum256(body)
 	return hex.EncodeToString(digest[:])
 }
 
+// releasePinIdentity derives the comparable identity for a pinned file.
 func releasePinIdentity(st unix.Stat_t, digest string) scanReleasePin {
 	return scanReleasePin{digest, uint64(st.Dev), st.Ino, uint64(st.Nlink), uint32(st.Mode), st.Uid, st.Gid, st.Size, st.Mtim, st.Ctim}
 }
 
+// releasePin records the current identity of a file required by release authorization.
 func releasePin(path, expected string, hash bool) (scanReleasePin, error) {
 	var empty scanReleasePin
 	canonical, err := filepath.EvalSymlinks(path)
@@ -88,6 +92,7 @@ func releasePin(path, expected string, hash bool) (scanReleasePin, error) {
 	return releasePinIdentity(before, expected), nil
 }
 
+// releaseFileDigest reads the digest of a pinned release evidence file.
 func releaseFileDigest(path string) (string, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -106,6 +111,7 @@ func releaseFileDigest(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// current checks whether the cached file observation still matches the current file.
 func (s scanReleaseSnapshot) current() bool {
 	if s.Schema != 3 || s.Policy != formatPolicy || !s.Captured.Valid() || !validDigest(s.BuildSHA256) || !validDigest(s.WorkerSHA256) || !validDigest(s.FormatsSHA256) || len(s.Pins) < 16 || len(s.Pins) > 1024 {
 		return false
@@ -177,6 +183,7 @@ const (
 	displayRequestPaths    = 4096
 )
 
+// newReleaseView starts a request-local cache of release evidence observations.
 func newReleaseView() *releaseView {
 	return &releaseView{paths: map[string]releasePath{}, directories: map[string]bool{}, snapshots: map[string]displaySnapshot{}, current: map[string]bool{}, qemu: map[string]bool{}}
 }
@@ -236,6 +243,7 @@ func (v *releaseView) path(path string) releasePath {
 	return p
 }
 
+// directory returns the observed identity of a directory in this release request.
 func (v *releaseView) directory(path string) bool {
 	if path == "/" {
 		return true
@@ -263,6 +271,7 @@ func (v *releaseView) executableHost() (string, error) {
 	return v.executable, v.executableErr
 }
 
+// hostOS loads the host OS evidence once for the current release request.
 func (v *releaseView) hostOS() (string, error) {
 	if !v.hostRead {
 		v.host, v.hostErr = qemuruntime.SystemVersion()
@@ -340,6 +349,7 @@ func (b *Broker) observeQEMU(m qemuruntime.Manifest, key string, v *releaseView)
 	return true
 }
 
+// captureScanRelease captures the checked evidence that allows a scan result to support release.
 func (b *Broker) captureScanRelease(j Job, definition *updatecontrol.ScanDefinition) (*scanReleaseSnapshot, error) {
 	invalid := failure("INCOMPLETE_REQUIRED_CHECKS", 409)
 	vm := b.config.VM
@@ -370,6 +380,7 @@ func (b *Broker) captureScanRelease(j Job, definition *updatecontrol.ScanDefinit
 		return nil, failure("UPDATE_CLOCK_UNCERTAIN", 503)
 	}
 	s := &scanReleaseSnapshot{Schema: 3, AttemptID: j.AttemptID, Object: *j.InputReceipt, Captured: clock, Policy: formatPolicy, BuildSHA256: releaseDigest(body), Pins: map[string]scanReleasePin{}}
+	// Capture one file binding in the release snapshot.
 	add := func(path, expected string, hash bool) error {
 		pin, err := releasePin(path, expected, hash)
 		if err == nil {

@@ -1,3 +1,4 @@
+// Host-side bridge for definition updates.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// main validates the update request and chooses between forwarding and relaying.
 func main() {
 	unix.Umask(0077)
 	args := os.Args[1:]

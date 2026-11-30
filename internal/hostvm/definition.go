@@ -1,3 +1,4 @@
+// Selection and freshness checks for scan definitions.
 package hostvm
 
 import (
@@ -17,6 +18,7 @@ import (
 var updatePattern = regexp.MustCompile(`^update_[0-9a-f]{32}$`)
 var definitionPattern = regexp.MustCompile(`^(?:main|daily|bytecode)\.(?:cvd|cld)$`)
 
+// ValidateDefinition checks the definition record and its referenced assets.
 func ValidateDefinition(m Object, dataDirectory string, allowHistorical bool) error {
 	if !Fields(m, "update_id", "generation", "confirmed", "manifest_sha256", "image_manifest_sha256", "image_path", "image", "profile", "binding") || !updatePattern.MatchString(Str(m, "update_id")) || Int(m, "generation") <= 0 || !digestPattern.MatchString(Str(m, "manifest_sha256")) || !digestPattern.MatchString(Str(m, "image_manifest_sha256")) || Str(m, "image_path") != filepath.Join(dataDirectory, "definitions", Str(m, "update_id"), "definitions.ext4") {
 		return Error("PRODUCT_DEFINITION_INVALID")
@@ -92,11 +94,15 @@ func ValidateDefinition(m Object, dataDirectory string, allowHistorical bool) er
 	}
 	return nil
 }
+
+// DefinitionFresh checks the definition against the boot and both clocks.
 func DefinitionFresh(value Object, boot string, utc int64, continuous uint64) bool {
 	confirmed := Map(value, "confirmed")
 	started, ok := Uint(confirmed, "continuous_ns")
 	return ok && bootPattern.MatchString(boot) && utc > 0 && utc <= 253402300799 && boot == Str(confirmed, "boot") && utc >= Int(confirmed, "utc") && utc-Int(confirmed, "utc") <= 86400 && continuous >= started && continuous-started <= 86400*1e9
 }
+
+// SelectedDefinition reads the definition selected for a request.
 func SelectedDefinition(requestPath string, verify bool) (Object, error) {
 	req, e := ReadScanRequest(requestPath, false)
 	if e != nil {
@@ -118,6 +124,7 @@ func SelectedDefinition(requestPath string, verify bool) (Object, error) {
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	image := Map(value, "image")
+	// Match the opened image to its recorded identity and mode.
 	match := func(s unix.Stat_t) bool {
 		return s.Mode&unix.S_IFMT == unix.S_IFREG && s.Uid == uint32(os.Getuid()) && s.Mode&07777 == 0400 && s.Nlink == 1 && SameDirectory(s, image) && s.Size == Int(image, "bytes") && s.Mtim.Nano() == Int(image, "modified_ns") && s.Ctim.Nano() == Int(image, "changed_ns")
 	}
@@ -141,6 +148,8 @@ func SelectedDefinition(requestPath string, verify bool) (Object, error) {
 	}
 	return value, nil
 }
+
+// ReadScanRequest reads and checks a scan request for execution or cleanup.
 func ReadScanRequest(path string, cleanup bool) (Object, error) {
 	_, body, e := Read(path, RequestLimit)
 	if e != nil {
@@ -188,6 +197,8 @@ func ReadScanRequest(path string, cleanup bool) (Object, error) {
 	}
 	return m, nil
 }
+
+// FreshBeforeStart rechecks the requested definition immediately before startup.
 func (r *Runtime) FreshBeforeStart(req Object) error {
 	if Int(req, "schema_version") != 3 {
 		return nil

@@ -1,3 +1,4 @@
+// HTTP response header framing checks for URL downloads.
 package acquire
 
 import (
@@ -19,10 +20,12 @@ type headerGuard struct {
 	headerBytes int
 }
 
+// guardHeaders wraps a TLS connection to inspect HTTP/1 response framing.
 func guardHeaders(conn *tls.Conn) *headerGuard {
 	return &headerGuard{Conn: conn, reader: bufio.NewReaderSize(conn, maxHeaderBytes)}
 }
 
+// Read checks response headers before passing them and the body to the transport.
 func (g *headerGuard) Read(p []byte) (int, error) {
 	if g.pending != nil && g.pending.Len() > 0 {
 		return g.pending.Read(p)
@@ -54,6 +57,7 @@ func (g *headerGuard) Read(p []byte) (int, error) {
 	return g.pending.Read(p)
 }
 
+// inspectHeader checks the status line and accepted response header framing.
 func inspectHeader(raw []byte) (int, error) {
 	lines := strings.Split(string(raw), "\r\n")
 	status := strings.SplitN(lines[0], " ", 3)

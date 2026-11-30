@@ -1,3 +1,4 @@
+// Construction and evidence recording for the scan runtime.
 package buildtools
 
 import (
@@ -5,26 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"filegate.local/filegate/internal/qemuruntime"
 	"golang.org/x/sys/unix"
 )
 
+// quoteDebugfs quotes a path that can safely be passed as a debugfs argument.
 func quoteDebugfs(path string) (string, error) {
 	if strings.ContainsAny(path, "\"\\\n\r") {
 		return "", errors.New("unsupported debugfs path")
 	}
 	return "\"" + path + "\"", nil
 }
+
+// statMode checks a debugfs stat response for the expected mode.
 func statMode(metadata, mode string) bool {
 	return regexp.MustCompile(`User:\s+0\s+Group:\s+0`).MatchString(metadata) && regexp.MustCompile(`Type:\s+regular\s+Mode:\s+0*`+strings.TrimLeft(mode, "0")+`\b`).MatchString(metadata)
 }
 
+// toolVersion checks the pinned filesystem tool version.
 func toolVersion(ctx context.Context, path, name string) error {
 	out, stderr, err := command(ctx, "", nil, path, "-V")
 	if err != nil {
@@ -36,6 +42,7 @@ func toolVersion(ctx context.Context, path, name string) error {
 	return nil
 }
 
+// installImage applies the allowed image file changes and checks what was installed.
 func installImage(ctx context.Context, debugfs, image, staging string, installs map[string]string, executables map[string]bool, remove, dirs []string) (map[string]any, error) {
 	commands := []string{}
 	for _, name := range remove {
@@ -52,11 +59,7 @@ func installImage(ctx context.Context, debugfs, image, staging string, installs 
 		}
 		commands = append(commands, "mkdir "+q, "set_inode_field "+q+" uid 0", "set_inode_field "+q+" gid 0", "set_inode_field "+q+" mode 040755")
 	}
-	names := make([]string, 0, len(installs))
-	for name := range installs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(installs))
 	for _, name := range names {
 		q, err := quoteDebugfs(name)
 		if err != nil {
@@ -121,6 +124,7 @@ func installImage(ctx context.Context, debugfs, image, staging string, installs 
 	return installed, nil
 }
 
+// relativePins rewrites absolute artifact paths as keys relative to the receipt base.
 func relativePins(pins map[string]string, base string) (map[string]string, error) {
 	result := map[string]string{}
 	for path, value := range pins {
@@ -133,17 +137,11 @@ func relativePins(pins map[string]string, base string) (map[string]string, error
 	return result, nil
 }
 
+// BuildScan builds the fixed scan image, helpers and runner and records their digest bindings.
 func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error) {
-	repository, err := Repository(options.Repository)
+	repository, verification, err := buildPaths(options)
 	if err != nil {
 		return nil, err
-	}
-	verification := options.Verification
-	if verification == "" {
-		verification, err = DefaultVerification()
-		if err != nil {
-			return nil, err
-		}
 	}
 	baseline, err := canonical(options.Baseline)
 	if err != nil {
@@ -228,11 +226,6 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 		return nil, errors.New("fixed baseline observation required")
 	}
 	original[baselineObservation] = value
-	observation := filepath.Join(repository, "experiments/av/observation-specification.json")
-	value, err = SHA(observation)
-	if err != nil || value != observationSHA {
-		return nil, errors.New("fixed current observation required")
-	}
 	if err = verifyPins(original); err != nil {
 		return nil, err
 	}
@@ -255,6 +248,15 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 		actual, err := SHA(source)
 		if err != nil || actual != expected {
 			return nil, errors.New("frozen baseline metadata changed")
+		}
+		if "experiments/"+name == retiredAdapterBindings {
+			continue
+		}
+		if "experiments/"+name == observationSpecification {
+			if expected != observationSHA {
+				return nil, errors.New("frozen observation digest differs")
+			}
+			continue
 		}
 		target, err := checked(filepath.Join(repository, "experiments"), name)
 		if err != nil {
@@ -295,6 +297,18 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 	if err = toolVersion(ctx, debugfs, "debugfs"); err != nil {
 		return nil, err
 	}
+	vm := filepath.Join(repository, "experiments/vm")
+	build := filepath.Join(vm, ".build")
+	known := []string{"base.ext4", "definitions.ext4", "initramfs.cpio.gz", "vm-guest", "filegate-worker", "filegate-av-fixture", "image-fixture", "filegate-fixtures", "filegate-freshclam", "freshclam-build.json", "filegate-bridge", "filegate-fixture-bridge", "contracts-fixtures.tar.gz"}
+	for _, name := range known {
+		if _, err = os.Lstat(filepath.Join(build, name)); !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("new output workspace required; existing images are immutable")
+		}
+	}
+	observation, err := restoreObservation(repository, verification, "inputs/"+observationSpecification, observationSHA)
+	if err != nil {
+		return nil, err
+	}
 	sources, err := sourcePins(repository)
 	if err != nil {
 		return nil, err
@@ -318,16 +332,8 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 		return nil, errors.New("fixed contract corpus bounds mismatch")
 	}
 	corpusInputs := map[string]string{corpusArchive: corpusHash, freshclam: mustSHA(freshclam), freshclamBuild: mustSHA(freshclamBuild), binary: binaryHash, nativeProof: mustSHA(nativeProof)}
-	vm := filepath.Join(repository, "experiments/vm")
-	build := filepath.Join(vm, ".build")
 	if err = os.MkdirAll(build, 0700); err != nil {
 		return nil, err
-	}
-	known := []string{"base.ext4", "definitions.ext4", "initramfs.cpio.gz", "vm-guest", "filegate-worker", "filegate-av-fixture", "image-fixture", "filegate-fixtures", "filegate-freshclam", "freshclam-build.json", "filegate-bridge", "filegate-fixture-bridge", "contracts-fixtures.tar.gz"}
-	for _, name := range known {
-		if _, err = os.Lstat(filepath.Join(build, name)); !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("new output workspace required; existing images are immutable")
-		}
 	}
 	staging, err := os.MkdirTemp(build, "format-build-")
 	if err != nil {
@@ -504,17 +510,7 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 		}
 		artifacts[".cache/boot/"+name] = hash
 	}
-	vmSources := map[string]string{}
-	externalSources := map[string]string{}
-	for path, hash := range sources {
-		if within(path, vm) {
-			name, _ := filepath.Rel(vm, path)
-			vmSources[filepath.ToSlash(name)] = hash
-		} else {
-			name, _ := filepath.Rel(filepath.Join(repository, "experiments"), path)
-			externalSources[filepath.ToSlash(name)] = hash
-		}
-	}
+	vmSources, externalSources := scanSourcePins(sources, vm, filepath.Join(repository, "experiments"))
 	output["schema"] = 4
 	output["evidence_kind"] = "derived_format_VM_construction_only"
 	output["runtime_executed"] = false
@@ -546,19 +542,46 @@ func BuildScan(ctx context.Context, options BuildOptions) (map[string]any, error
 	output["initramfs_inspection"] = initramfsInspection
 	output["contract_fixture_corpus"] = map[string]any{"manifest_path": corpusManifest, "manifest_sha256": mustSHA(corpusManifest), "archive_input": corpusArchive, "archive_sha256": corpusHash, "file_count": corpus["file_count"], "case_counts": corpus["case_counts"]}
 	output["external_input_sha256"] = corpusInputs
-	if err = os.MkdirAll(filepath.Join(vm, "evidence"), 0700); err != nil {
-		return nil, err
-	}
-	receipt := filepath.Join(vm, "evidence/build.json")
-	if err = saveNewJSON(receipt, output); err != nil {
-		return nil, err
-	}
-	if err = syncDirectory(build); err != nil {
+	receipt, err := saveScanReceipt(vm, build, output)
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"built": true, "runtime_executed": false, "installed_files": len(installed), "baseline_unchanged": true, "evidence": receipt, "host_runners": hostRunners, "python_dependency": false}, nil
 }
 
+// scanSourcePins groups receipt hashes by their path base: the VM directory or experiments.
+func scanSourcePins(sources map[string]string, vm, experiments string) (vmSources, externalSources map[string]string) {
+	vmSources = map[string]string{}
+	externalSources = map[string]string{}
+	for path, hash := range sources {
+		if within(path, vm) {
+			name, _ := filepath.Rel(vm, path)
+			vmSources[filepath.ToSlash(name)] = hash
+		} else {
+			name, _ := filepath.Rel(experiments, path)
+			externalSources[filepath.ToSlash(name)] = hash
+		}
+	}
+	return vmSources, externalSources
+}
+
+// saveScanReceipt writes the new receipt before syncing the scan build directory.
+func saveScanReceipt(vm, build string, output map[string]any) (string, error) {
+	evidence := filepath.Join(vm, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		return "", err
+	}
+	receipt := filepath.Join(evidence, "build.json")
+	if err := saveNewJSON(receipt, output); err != nil {
+		return "", err
+	}
+	if err := syncDirectory(build); err != nil {
+		return "", err
+	}
+	return receipt, nil
+}
+
+// mustSHA returns the file hash or aborts receipt construction on a read failure.
 func mustSHA(path string) string {
 	hash, err := SHA(path)
 	if err != nil {
@@ -567,6 +590,7 @@ func mustSHA(path string) string {
 	return hash
 }
 
+// cloneJSON copies the build manifest as generic JSON values.
 func cloneJSON(value map[string]any) map[string]any {
 	body, _ := json.Marshal(value)
 	result := map[string]any{}

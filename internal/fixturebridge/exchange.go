@@ -1,3 +1,4 @@
+// Host exchange of bounded fixture messages and progress records.
 package fixturebridge
 
 import (
@@ -21,6 +22,7 @@ var invalid = errors.New("UPDATE_FIXTURE_BRIDGE_INVALID")
 
 type object = map[string]any
 
+// integer reads an integral JSON number or returns an invalid sentinel.
 func integer(value any) int64 {
 	n, ok := value.(json.Number)
 	if !ok {
@@ -33,6 +35,7 @@ func integer(value any) int64 {
 	return i
 }
 
+// fields checks for exactly the expected message fields.
 func fields(value object, names ...string) bool {
 	if len(value) != len(names) {
 		return false
@@ -45,11 +48,13 @@ func fields(value object, names ...string) bool {
 	return true
 }
 
+// encoded encodes a newline-terminated fixture message.
 func encoded(value any) ([]byte, error) {
 	body, err := json.Marshal(value)
 	return append(body, '\n'), err
 }
 
+// saveProgress persists a bounded fixture progress record.
 func saveProgress(path string, value object) error {
 	return saveBounded(path, value, 65536)
 }
@@ -89,6 +94,7 @@ func saveBounded(path string, value object, limit int) error {
 	return hostvm.SyncDirectory(filepath.Dir(path))
 }
 
+// line reads a line subject to the fixture size limit.
 func line(reader *bufio.Reader, limit int) ([]byte, error) {
 	var result []byte
 	for {
@@ -106,6 +112,7 @@ func line(reader *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// Run relays the fixture exchange for the checked run directory.
 func Run(directory, expected string, input io.Reader, output io.Writer) error {
 	run, err := filepath.EvalSymlinks(directory)
 	if err != nil || !filepath.IsAbs(run) || run != directory {
@@ -166,6 +173,7 @@ func Run(directory, expected string, input io.Reader, output io.Writer) error {
 	defer connection.Close()
 	reader := bufio.NewReader(connection)
 	received, relayed, records := 0, 0, 0
+	// Read a guest message with a deadline.
 	receive := func() (object, error) {
 		if connection.SetReadDeadline(time.Now().Add(60*time.Second)) != nil {
 			return nil, invalid
@@ -178,6 +186,7 @@ func Run(directory, expected string, input io.Reader, output io.Writer) error {
 		}
 		return vmbridge.DecodeObject(body)
 	}
+	// Encode and relay the fixture observation.
 	relay := func(value object) error {
 		body, err := encoded(value)
 		relayed += len(body)

@@ -1,3 +1,4 @@
+// Construction and verification of a candidate definition image.
 package updatebridge
 
 import (
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// hashFile hashes the requested bytes from an open file.
 func hashFile(file *os.File, size int64) (string, error) {
 	h := sha256.New()
 	if _, err := io.CopyN(h, file, size); err != nil {
@@ -30,6 +32,7 @@ func hashFile(file *os.File, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// pinned checks a file against its recorded digest.
 func pinned(path string, expected any, limit int64) (unix.Stat_t, error) {
 	if !canonical(path) || !validDigest(expected) {
 		return unix.Stat_t{}, errInvalid
@@ -53,6 +56,7 @@ func pinned(path string, expected any, limit int64) (unix.Stat_t, error) {
 	return before, nil
 }
 
+// tool runs the image tool and checks its bounded output.
 func tool(arguments, environment []string, maximum int64, expected string, expectedSize int64) ([]byte, error) {
 	command := exec.Command(arguments[0], arguments[1:]...)
 	command.Env = environment
@@ -64,6 +68,7 @@ func tool(arguments, environment []string, maximum int64, expected string, expec
 		return nil, err
 	}
 	waited := false
+	// Close the tool's output pipe and reap the process.
 	defer func() {
 		output.Close()
 		if !waited {
@@ -105,6 +110,7 @@ func tool(arguments, environment []string, maximum int64, expected string, expec
 	return body.Bytes(), nil
 }
 
+// createSmall creates the bounded output file.
 func createSmall(path string, body []byte) error {
 	if len(body) > 65536 {
 		return errInvalid
@@ -130,6 +136,7 @@ func createSmall(path string, body []byte) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
+// quote quotes a path for the image tool.
 func quote(path string) (string, error) {
 	if strings.ContainsAny(path, "\"\\\n\r\x00") {
 		return "", errInvalid
@@ -137,6 +144,7 @@ func quote(path string) (string, error) {
 	return "\"" + path + "\"", nil
 }
 
+// checkCandidate checks candidate definition files.
 func checkCandidate(path string, row object) error {
 	f, info, err := openOwned(path, 0400)
 	if err != nil {
@@ -150,10 +158,12 @@ func checkCandidate(path string, row object) error {
 	return nil
 }
 
+// imageProfile derives the image profile for the candidate.
 func imageProfile(spec any, candidates []object) (av.Profile, av.Binding, []byte, error) {
 	return imageProfileRevision(spec, candidates, false)
 }
 
+// imageProfileRevision derives the image profile for the selected revision.
 func imageProfileRevision(spec any, candidates []object, historical bool) (av.Profile, av.Binding, []byte, error) {
 	var profile av.Profile
 	var binding av.Binding
@@ -185,6 +195,7 @@ func imageProfileRevision(spec any, candidates []object, historical bool) (av.Pr
 	if total > candidateLimit {
 		return profile, binding, nil, errInvalid
 	}
+	// Order the definitions by name.
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
 	profile = av.Profile{SchemaVersion: 1, ProfileID: revision.ProfileID, ScannerManifestSHA256: revision.ScannerManifestSHA256, ConfigurationSHA256: revision.ConfigurationSHA256, DefinitionSetSHA256: av.DefinitionDigest(definitions), ObservationSHA256: revision.ObservationSHA256, Definitions: definitions}
 	body, err = json.Marshal(profile)
@@ -195,6 +206,7 @@ func imageProfileRevision(spec any, candidates []object, historical bool) (av.Pr
 	return profile, binding, body, nil
 }
 
+// buildImage builds a definition image from the checked candidate.
 func buildImage(out string, requested, manifest object, candidates []object) error {
 	id, ok := requested["attempt_id"].(string)
 	if !ok || !updateID.MatchString(id) || requested["profile"] != updateProfile || requested["fixture_only"] != false || manifest["profile"] != updateProfile || manifest["fixture_only"] != false || filepath.Base(out) != "output" || filepath.Base(filepath.Dir(out)) != id {
@@ -265,6 +277,7 @@ func buildImage(out string, requested, manifest object, candidates []object) err
 		identities[path] = s
 	}
 	environment := []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C", "MKE2FS_CONFIG=" + toolPaths["mke2fs_config"]}
+	// Recheck the input identities between image-building phases.
 	phase := func() error {
 		for path, expected := range identities {
 			current, e := statPath(path)

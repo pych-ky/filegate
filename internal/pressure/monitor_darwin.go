@@ -1,3 +1,4 @@
+// macOS memory-pressure monitor for the broker.
 package pressure
 
 /*
@@ -22,6 +23,7 @@ typedef struct {
     atomic_int failed;
 } fg_pressure;
 
+// Subscribe to native pressure events and create the notification pipe.
 static fg_pressure *fg_pressure_open(void) {
     fg_pressure *m = calloc(1, sizeof(*m));
     if (!m) return NULL;
@@ -41,11 +43,13 @@ static fg_pressure *fg_pressure_open(void) {
         if (m->queue) dispatch_release(m->queue);
         close(m->read_fd); close(m->write_fd); free(m); return NULL;
     }
+    // Record the event bits and notify the Go reader without blocking.
     dispatch_source_set_event_handler(m->source, ^{
         atomic_fetch_or(&m->pending, (unsigned int)dispatch_source_get_data(m->source));
         unsigned char notice = 1;
         if (write(m->write_fd, &notice, 1) != 1 && errno != EAGAIN) atomic_store(&m->failed, 1);
     });
+    // Close the writer and notify the thread waiting for cancellation.
     dispatch_source_set_cancel_handler(m->source, ^{
         close(m->write_fd);
         dispatch_semaphore_signal(m->cancelled);
@@ -54,6 +58,7 @@ static fg_pressure *fg_pressure_open(void) {
     return m;
 }
 
+// Read pressure, pending event bits, and the continuous clock snapshot.
 static int fg_pressure_read(fg_pressure *m, uint32_t *level, uint32_t *pending, uint64_t *now) {
     size_t size = sizeof(*level);
     mach_timebase_info_data_t base;
@@ -68,9 +73,11 @@ static int fg_pressure_read(fg_pressure *m, uint32_t *level, uint32_t *pending, 
     return 0;
 }
 
+// Wait for native callbacks to finish before releasing the monitor.
 static void fg_pressure_close(fg_pressure *m) {
     dispatch_source_cancel(m->source);
     dispatch_semaphore_wait(m->cancelled, DISPATCH_TIME_FOREVER);
+    // Drain the queue after the cancel handler signals.
     dispatch_sync(m->queue, ^{});
     dispatch_release(m->source);
     dispatch_release(m->cancelled);
@@ -93,12 +100,14 @@ type Monitor struct {
 	done   chan struct{}
 }
 
+// Open subscribes to memory-pressure changes using the native monitor.
 func Open() (*Monitor, error) {
 	native := C.fg_pressure_open()
 	if native == nil {
 		return nil, Unavailable
 	}
 	m := &Monitor{native: native, reader: os.NewFile(uintptr(native.read_fd), "pressure-events"), events: make(chan struct{}, 1), done: make(chan struct{})}
+	// Translate native pipe notifications into coalesced Go events.
 	go func() {
 		defer close(m.done)
 		defer close(m.events)
@@ -116,6 +125,7 @@ func Open() (*Monitor, error) {
 	return m, nil
 }
 
+// Read returns the current pressure level and accumulated events.
 func (m *Monitor) Read() (Sample, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -130,8 +140,10 @@ func (m *Monitor) Read() (Sample, error) {
 	return Sample{Level: uint32(level), Pending: uint32(pending), ContinuousNS: uint64(now)}, nil
 }
 
+// Events returns the channel notified when the pressure level changes.
 func (m *Monitor) Events() <-chan struct{} { return m.events }
 
+// Close stops the native subscription and waits for the reader to exit.
 func (m *Monitor) Close() {
 	m.mu.Lock()
 	if m.native != nil {

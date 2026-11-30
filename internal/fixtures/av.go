@@ -1,3 +1,4 @@
+// AV fixture runner and output observations.
 package fixtures
 
 import (
@@ -8,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,7 @@ type avCapture struct {
 	needles map[string]string
 }
 
+// line extracts observation fields from one complete output line.
 func (c *avCapture) line(body []byte) {
 	text := string(bytes.TrimRight(body, "\r\n"))
 	r := &c.result
@@ -89,11 +92,7 @@ func (c *avCapture) line(body []byte) {
 			r.Marker = true
 		}
 		for _, name := range avLimitNotification.FindAllString(text, -1) {
-			known := false
-			for _, old := range r.Limits {
-				known = known || old == name
-			}
-			if !known {
+			if !slices.Contains(r.Limits, name) {
 				r.Limits = append(r.Limits, name)
 			}
 		}
@@ -121,6 +120,8 @@ func (c *avCapture) line(body []byte) {
 		}
 	}
 }
+
+// Write hashes bounded output while retaining complete lines for analysis.
 func (c *avCapture) Write(body []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -156,13 +157,8 @@ func observeAV(arguments []string, root string, diagnostics map[string]string, l
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	counts := map[string]int{}
-	needles := map[string]string{}
-	for k, v := range avDiagnostics {
-		needles[k] = v
-	}
-	for k, v := range diagnostics {
-		needles[k] = v
-	}
+	needles := maps.Clone(avDiagnostics)
+	maps.Copy(needles, diagnostics)
 	for k := range needles {
 		counts[k] = 0
 	}
@@ -193,6 +189,8 @@ func observeAV(arguments []string, root string, diagnostics map[string]string, l
 	}
 	return capture.result
 }
+
+// avClean checks that the observation represents an ordinary successful scan.
 func avClean(value avObservation) bool {
 	return value.Valid && value.ExitCode == 0 && value.Normal == 1 && value.Warnings == 0 && value.Errors == 0 && !value.ErrorReported && len(value.Limits) == 0
 }
@@ -293,13 +291,8 @@ func avManifest(destination string, inputs map[string][]byte) (map[string]any, e
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(inputs))
-	for name := range inputs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	files := map[string]any{}
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(inputs)) {
 		body := inputs[name]
 		f, err := os.OpenFile(filepath.Join(destination, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {

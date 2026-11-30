@@ -1,3 +1,4 @@
+// Definition image verification and lookup for scan attempts.
 package update
 
 import (
@@ -46,10 +47,12 @@ type ScanDefinition struct {
 	Binding             av.Binding    `json:"binding"`
 }
 
+// validImageProfile checks the image profile against the applicable antivirus revision.
 func validImageProfile(p ImageProfile) bool {
 	return p == av.CurrentRevision()
 }
 
+// validateDefinitionImage checks that the definition image manifest matches the verified candidates and scanner profile.
 func validateDefinitionImage(image DefinitionImageManifest, candidates candidateManifest, expected ImageProfile) error {
 	if !av.KnownRevision(expected) || image.Schema != 1 || image.UpdateID != candidates.UpdateID ||
 		image.BaseGeneration != candidates.BaseGeneration || image.FinalSHA256 != candidates.FinalSHA256 ||
@@ -71,6 +74,7 @@ func validateDefinitionImage(image DefinitionImageManifest, candidates candidate
 	if total > DefinitionCandidateLimit {
 		return Invalid
 	}
+	// Canonicalize the order before recomputing the definition profile.
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
 	profile := av.Profile{SchemaVersion: 1, ProfileID: expected.ProfileID, ScannerManifestSHA256: expected.ScannerManifestSHA256,
 		ConfigurationSHA256: expected.ConfigurationSHA256, DefinitionSetSHA256: av.DefinitionDigest(definitions),
@@ -88,6 +92,7 @@ func validateDefinitionImage(image DefinitionImageManifest, candidates candidate
 	return nil
 }
 
+// readDefinitionImage loads a bounded definition image manifest, validates its binding and returns its digest.
 func readDefinitionImage(path string, candidates candidateManifest, expected ImageProfile) (DefinitionImageManifest, string, error) {
 	var image DefinitionImageManifest
 	body, err := runtimeRead(path, 64<<10)
@@ -120,6 +125,7 @@ func readDefinitionImage(path string, candidates candidateManifest, expected Ima
 	return image, sha256Text(encoded(image)), nil
 }
 
+// imageFields requires exactly the named non-null fields in a manifest object.
 func imageFields(body []byte, names ...string) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil || len(fields) != len(names) {
@@ -159,6 +165,7 @@ type ScanDefinitionState struct {
 // errors stay separate so an optional display never uses an uncommitted Control. Strict scan readers keep scanDefinition.
 func (s *Store) ReadScanDefinitionAdmitted(now Clock, admit func(*sql.Tx) error) (ScanDefinitionState, error) {
 	var result ScanDefinitionState
+	// Admit the read and record any definition error separately from the control commit.
 	control, err := s.apply(now, func(tx *sql.Tx, control *Control, now Clock) error {
 		if admit != nil {
 			if err := admit(tx); err != nil {
@@ -174,8 +181,10 @@ func (s *Store) ReadScanDefinitionAdmitted(now Clock, admit func(*sql.Tx) error)
 	return result, err
 }
 
+// scanDefinition returns the approved scan input from a control transaction under the requested freshness rule.
 func (s *Store) scanDefinition(now Clock, requireFresh bool, admit func(*sql.Tx) error) (ScanDefinition, error) {
 	var result ScanDefinition
+	// Admit and validate the selected definition in the same control transaction.
 	_, err := s.apply(now, func(tx *sql.Tx, control *Control, now Clock) error {
 		if admit != nil {
 			if err := admit(tx); err != nil {
@@ -189,6 +198,7 @@ func (s *Store) scanDefinition(now Clock, requireFresh bool, admit func(*sql.Tx)
 	return result, err
 }
 
+// currentScanDefinition validates the adopted definition for the current control state.
 func currentScanDefinition(tx *sql.Tx, control Control, now Clock, requireFresh bool) (ScanDefinition, error) {
 	var result ScanDefinition
 	if control.Binding.FixtureOnly || control.Definition == nil || (requireFresh && (!Fresh(control, now) || control.ActiveUpdateID != "")) {
@@ -204,6 +214,7 @@ func currentScanDefinition(tx *sql.Tx, control Control, now Clock, requireFresh 
 	return result, nil
 }
 
+// readScanDefinition loads the stored image description and its binding for an adopted generation.
 func readScanDefinition(tx *sql.Tx, definition *DefinitionSet, result *ScanDefinition, cacheBoot string) error {
 	var body []byte
 	if err := tx.QueryRow("SELECT data FROM update_adoptions WHERE update_id=?", definition.UpdateID).Scan(&body); err != nil {

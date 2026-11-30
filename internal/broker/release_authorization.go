@@ -1,3 +1,4 @@
+// Durable scan evidence and current authorization for releases.
 package broker
 
 import (
@@ -12,6 +13,7 @@ import (
 	updatecontrol "filegate.local/filegate/internal/update"
 )
 
+// completeScanReport checks that the scan completed every check required for release.
 func completeScanReport(report scanReport) bool {
 	r, a := report.Result, report.AV
 	return report.ReportComplete && report.ManifestComplete && r.StructureStatus == "ACCEPT_FORMAT_STRUCTURE" &&
@@ -30,6 +32,7 @@ func decodeScanRelease(body []byte, attempt string) (scanReleaseSnapshot, bool) 
 	return snapshot, ok
 }
 
+// readScanRelease loads the stored scan authorization snapshot for an attempt.
 func (b *Broker) readScanRelease(attempt string) (scanReleaseSnapshot, error) {
 	var body []byte
 	err := b.db.QueryRow("SELECT data FROM scan_release_snapshots WHERE attempt_id=?", attempt).Scan(&body)
@@ -68,6 +71,7 @@ func (b *Broker) scanReleaseFor(attempt string, v *releaseView) (scanReleaseSnap
 	return v.snapshot(b, attempt)
 }
 
+// validateScanReleaseView validates the scan evidence and builds a release snapshot using the request's file observations.
 func (b *Broker) validateScanReleaseView(run *scanRun, report scanReport, v *releaseView) (scanReleaseSnapshot, error) {
 	s, err := b.scanReleaseFor(run.job.AttemptID, v)
 	invalid := failure("INCOMPLETE_REQUIRED_CHECKS", 409)
@@ -183,6 +187,7 @@ func (b *Broker) validateScanReleaseView(run *scanRun, report scanReport, v *rel
 	return s, nil
 }
 
+// canonicalRuntimeConfig decodes and re-encodes the release-bound runtime configuration.
 func canonicalRuntimeConfig(body []byte) ([]byte, error) {
 	var checked json.RawMessage
 	if err := strictJSONKeys(body, &checked, 4096); err != nil {
@@ -197,6 +202,7 @@ func canonicalRuntimeConfig(body []byte) ([]byte, error) {
 	return json.Marshal(value)
 }
 
+// canonicalRuntimeSummary canonicalizes the persisted runtime summary before binding it to a release.
 func canonicalRuntimeSummary(body []byte) []byte {
 	var value runtimeSummary
 	if strictJSON(body, &value) != nil {

@@ -1,3 +1,4 @@
+// Finalization and recovery evidence for update runtimes.
 package update
 
 import (
@@ -31,6 +32,7 @@ type fixtureRuntimeReceipt struct {
 	StopProofSHA256  string `json:"stop_proof_sha256"`
 }
 
+// RecoverFixture reconciles an update fixture left incomplete by a previous run.
 func (s *Store) RecoverFixture(manifestPath, directory, id string) (RuntimeResult, error) {
 	var result RuntimeResult
 	m, err := ReadRuntimeManifest(manifestPath)
@@ -71,10 +73,12 @@ func (s *Store) RecoverFixture(manifestPath, directory, id string) (RuntimeResul
 	return s.finishFixture(manifestPath, m, directory, r)
 }
 
+// finishFixture settles the persisted result of a fixture run.
 func (s *Store) finishFixture(manifestPath string, m RuntimeManifest, directory string, r runtimeRequest) (RuntimeResult, error) {
 	return s.finishRuntime(manifestPath, m, directory, r, "update_fixture_runtime")
 }
 
+// finishRuntime settles the update after validating the stop and cleanup result.
 func (s *Store) finishRuntime(manifestPath string, m RuntimeManifest, directory string, r runtimeRequest, table string) (RuntimeResult, error) {
 	result := RuntimeResult{UpdateID: r.Attempt.ID}
 	ctx, cancel := context.WithTimeout(context.Background(), 39*time.Second)
@@ -175,7 +179,9 @@ func (s *Store) finishRuntime(manifestPath string, m RuntimeManifest, directory 
 	return result, finalErr
 }
 
+// recordRuntimeFailure records an update failure under persistent control.
 func (s *Store) recordRuntimeFailure(id, reason string, now Clock) error {
+	// Persist the failure reason on the matching update attempt.
 	_, err := s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -244,6 +250,7 @@ func normalRuntimeFailure(directory string, r runtimeRequest, receipt fixtureRun
 	return runtimeReason(Error(terminal.Reason)), nil
 }
 
+// validateFixtureStartup checks startup evidence against the recorded update request.
 func validateFixtureStartup(directory string, r runtimeRequest, receipt fixtureRuntimeReceipt) error {
 	data, err := runtimeRead(filepath.Join(directory, "output/startup-complete.json"), 16384)
 	var value struct {
@@ -264,7 +271,9 @@ func validateFixtureStartup(directory string, r runtimeRequest, receipt fixtureR
 	return nil
 }
 
+// validateFixtureCleanup checks evidence that the fixture runtime released its owned resources.
 func validateFixtureCleanup(directory string, r runtimeRequest, digest string) error {
+	// Read one cleanup artifact only when its digest matches the evidence record.
 	readEvidence := func(name, expected string) (map[string]json.RawMessage, error) {
 		data, err := runtimeRead(filepath.Join(directory, "output", name), 4<<20)
 		if err != nil || !digestPattern.MatchString(expected) || sha256Text(data) != expected {
@@ -280,16 +289,19 @@ func validateFixtureCleanup(directory string, r runtimeRequest, digest string) e
 	if err != nil {
 		return err
 	}
+	// Extract a string from a checked evidence object.
 	getString := func(value map[string]json.RawMessage, key string) string {
 		var s string
 		_ = json.Unmarshal(value[key], &s)
 		return s
 	}
+	// Extract a boolean from a checked evidence object.
 	getBool := func(value map[string]json.RawMessage, key string) bool {
 		var b bool
 		_ = json.Unmarshal(value[key], &b)
 		return b
 	}
+	// Match the saved evidence to the original fixture attempt.
 	bound := func(value map[string]json.RawMessage) bool {
 		var size int64
 		return json.Unmarshal(value["byte_size"], &size) == nil && size == r.ByteSize && getString(value, "job_id") == r.JobID &&
@@ -341,6 +353,7 @@ func validateFixtureCleanup(directory string, r runtimeRequest, digest string) e
 	return nil
 }
 
+// validateFixtureStop checks stop and resource-release evidence for the recorded fixture run.
 func validateFixtureStop(directory string, r runtimeRequest, expectedSHA string) error {
 	data, err := runtimeRead(filepath.Join(directory, "output/stop-proof.json"), 64<<10)
 	var p struct {

@@ -1,3 +1,4 @@
+// Intake idempotency, resource reservation and original persistence.
 package broker
 
 import (
@@ -13,6 +14,7 @@ import (
 	"time"
 )
 
+// Submit reserves a job and starts or queues acquisition for the requested input.
 func (b *Broker) Submit(ctx context.Context, request Request, body io.Reader) (Receipt, error) {
 	r, fingerprint, err := b.validateRequest(request)
 	if err != nil {
@@ -125,13 +127,16 @@ func (b *Broker) Submit(ctx context.Context, request Request, body io.Reader) (R
 		return receiptFor(j, false), nil
 	}
 	runCtx, stopCause := context.WithCancelCause(ctx)
+	// Convert a stop request into the standard cancellation cause.
 	run := &ingestRun{cancel: func() { stopCause(context.Canceled) }, stopCause: stopCause, done: make(chan struct{})}
 	b.active[j.JobID] = run
 	b.mu.Unlock()
 	return b.acquireInput(runCtx, r, body, j, objectID, run)
 }
 
+// acquireInput copies the input, verifies its size and digest and advances the intake receipt.
 func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader, j Job, objectID string, run *ingestRun) (Receipt, error) {
+	// Release the active intake slot and advance queued work.
 	defer func() {
 		run.cancel()
 		b.mu.Lock()
@@ -148,6 +153,7 @@ func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader,
 	}
 	runCtx, stop := context.WithCancelCause(runCtx)
 	monitorDone := make(chan struct{})
+	// Cancel acquisition if the storage budget or broker pressure disallows it.
 	go func() {
 		defer close(monitorDone)
 		ticker := time.NewTicker(time.Second)
@@ -169,6 +175,7 @@ func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader,
 			}
 		}
 	}()
+	// Stop and join the storage monitor before returning.
 	defer func() {
 		stop(nil)
 		<-monitorDone
@@ -219,6 +226,7 @@ func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader,
 	b.mu.Unlock()
 	watchDone := make(chan struct{})
 	watchExited := make(chan struct{})
+	// Close the input reader if cancellation interrupts a read.
 	go func() {
 		defer close(watchExited)
 		select {
@@ -229,6 +237,7 @@ func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader,
 		case <-watchDone:
 		}
 	}()
+	// Join the cancellation watcher after acquisition finishes.
 	defer func() {
 		close(watchDone)
 		<-watchExited
@@ -361,6 +370,7 @@ func (b *Broker) acquireInput(runCtx context.Context, r Request, body io.Reader,
 	return receipt, nil
 }
 
+// inputCapacityLocked checks whether another input can be accepted.
 func (b *Broker) inputCapacityLocked() error {
 	if err := b.pressureGateLocked(); err != nil {
 		return err
@@ -368,6 +378,7 @@ func (b *Broker) inputCapacityLocked() error {
 	return b.inputStorageCapacityLocked()
 }
 
+// inputStorageCapacityLocked checks the disk budget for another input.
 func (b *Broker) inputStorageCapacityLocked() error {
 	pending, err := b.pendingRuntime(b.db)
 	inputs, inputErr := b.pendingInputs(b.db)
@@ -380,6 +391,7 @@ func (b *Broker) inputStorageCapacityLocked() error {
 	return checkFree(b.config.DataDir, inputs+pending)
 }
 
+// intakeContextError maps interrupted intake contexts to broker reasons.
 func intakeContextError(ctx context.Context) error {
 	cause := context.Cause(ctx)
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
@@ -388,11 +400,14 @@ func intakeContextError(ctx context.Context) error {
 	return cause
 }
 
+// failIntake settles a failed intake with the broker lock held during the update.
 func (b *Broker) failIntake(jobID, objectID string, cause error, consumed bool) (Receipt, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.failIntakeLocked(jobID, objectID, cause, consumed)
 }
+
+// failIntakeLocked records the intake failure and releases or retains its reservation as appropriate.
 func (b *Broker) failIntakeLocked(jobID, objectID string, cause error, consumed bool) (Receipt, error) {
 	ctx := context.Background()
 	j, err := readJob(ctx, b.db, jobID)
@@ -478,6 +493,7 @@ func (b *Broker) failIntakeLocked(jobID, objectID string, cause error, consumed 
 	return receipt, &Error{Code: code, Status: status, Receipt: &receipt}
 }
 
+// commitInput commits the verified original and advances the job to scanning.
 func (b *Broker) commitInput(jobID, objectID, digest string, size int64) (Job, error) {
 	ctx := context.Background()
 	tx, err := b.db.BeginTx(ctx, nil)

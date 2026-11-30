@@ -1,3 +1,4 @@
+// Preparation and verification of the supervised update VM.
 package updaterunner
 
 import (
@@ -51,6 +52,7 @@ type buildRecord struct {
 	} `json:"initramfs_inspection"`
 }
 
+// readBuild reads and checks the build record.
 func readBuild(m Manifest) (buildRecord, error) {
 	var b buildRecord
 	value, body, err := hostvm.Read(m.Build, 1<<20)
@@ -71,6 +73,7 @@ func readBuild(m Manifest) (buildRecord, error) {
 	return b, nil
 }
 
+// checkedCache validates the definition cache for the requested update.
 func checkedCache(requestPath string, r Request, value object, m Manifest, verifyContents bool) (object, error) {
 	if r.Definition == nil {
 		return nil, nil
@@ -115,6 +118,7 @@ func checkedCache(requestPath string, r Request, value object, m Manifest, verif
 
 var shellSafe = regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`)
 
+// shellQuote quotes a command argument for the shell.
 func shellQuote(value string) string {
 	if value != "" && shellSafe.MatchString(value) {
 		return value
@@ -122,6 +126,7 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// qemuArguments builds the QEMU argument list for the update.
 func qemuArguments(qemu, run, requestPath, requestSHA string, m Manifest, cache object) []string {
 	build := filepath.Dir(m.Build)
 	forward := []string{m.Helper, "--forward", "--request", requestPath, "--request-sha256", requestSHA}
@@ -162,6 +167,7 @@ func pinnedTools(m Manifest) (qemuruntime.Manifest, error) {
 	return tools, nil
 }
 
+// checkedRun checks the private run directory.
 func checkedRun(path string) error {
 	if !canonical(path) || filepath.Dir(path) != "/private/tmp" || !regexp.MustCompile(`^filegate-vm-[0-9a-f]{32}$`).MatchString(filepath.Base(path)) {
 		return invalid("UPDATE_RUN_DIRECTORY_INVALID")
@@ -176,6 +182,7 @@ func checkedRun(path string) error {
 	return nil
 }
 
+// Prepare prepares the resources and configuration for an update.
 func Prepare(ctx context.Context, manifestPath, requestPath, run string) error {
 	m, _, pins, err := registration(manifestPath, true)
 	if err != nil {
@@ -274,6 +281,7 @@ func Prepare(ctx context.Context, manifestPath, requestPath, run string) error {
 	return hostvm.SyncDirectory(run)
 }
 
+// PreparedConfig matches the prepared VM configuration to the update request.
 func PreparedConfig(runtime *hostvm.Runtime, path, manifestPath, requestPath string, m Manifest, r Request, requestSHA string) (object, error) {
 	p, _, err := hostvm.Read(path, 1<<20)
 	if err != nil || !fields(p, "schema profile run_directory argv qemu_sha256 qemu_version raw artifacts_sha256 pin_identities manifest_sha256 request_path request_sha256 definition_cache") || hostvm.Int(p, "schema") != 4 || hostvm.Str(p, "profile") != Profile || hostvm.Str(p, "manifest_sha256") != r.ManifestSHA256 || hostvm.Str(p, "request_sha256") != requestSHA {

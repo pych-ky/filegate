@@ -1,3 +1,4 @@
+// Cross-build and validation of the pinned FreshClam adapter.
 package buildtools
 
 import (
@@ -19,17 +20,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// BuildFreshclam builds the Linux arm64 adapter with the pinned compiler and records its checks.
 func BuildFreshclam(ctx context.Context, options BuildOptions) (result map[string]any, returned error) {
-	repository, err := Repository(options.Repository)
+	repository, verification, err := buildPaths(options)
 	if err != nil {
 		return nil, err
-	}
-	verification := options.Verification
-	if verification == "" {
-		verification, err = DefaultVerification()
-		if err != nil {
-			return nil, err
-		}
 	}
 	rootfs := filepath.Join(verification, "experiments/vm/.cache/alpine-minirootfs-3.24.3-aarch64.tar.gz")
 	manifestPath := filepath.Join(verification, "experiments/av/evidence/packages-build.json")
@@ -158,6 +153,7 @@ func BuildFreshclam(ctx context.Context, options BuildOptions) (result map[strin
 	image, container := "", ""
 	success := false
 	cleanedContainer, cleanedImage := false, false
+	// Run the container command with a bounded lifetime and captured output.
 	control := func(cleanup bool, timeout time.Duration, arguments ...string) (string, error) {
 		parent := buildContext
 		if cleanup {
@@ -194,6 +190,7 @@ func BuildFreshclam(ctx context.Context, options BuildOptions) (result map[strin
 		}
 		return strings.TrimSpace(string(stdout.body)), nil
 	}
+	// Record and clean up the isolated build container and image.
 	defer func() {
 		if container != "" {
 			_, stopErr := control(true, 20*time.Second, append(docker, "stop", "--time", "2", container)...)
@@ -322,6 +319,7 @@ func BuildFreshclam(ctx context.Context, options BuildOptions) (result map[strin
 	cmd.Dir = source
 	cmd.Env = commandEnvironment
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	// Stop the guest build process and its children together.
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -387,6 +385,7 @@ func BuildFreshclam(ctx context.Context, options BuildOptions) (result map[strin
 	return nil, nil
 }
 
+// equalStringMaps compares the pinned digests from two adapter source inventories.
 func equalStringMaps(one, two map[string]string) bool {
 	if len(one) != len(two) {
 		return false
@@ -398,6 +397,8 @@ func equalStringMaps(one, two map[string]string) bool {
 	}
 	return true
 }
+
+// shellQuote quotes one argument for the guest shell.
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 
 type limitedBuffer struct {
@@ -406,6 +407,7 @@ type limitedBuffer struct {
 	exceeded bool
 }
 
+// Write captures output up to the configured limit while counting subsequent bytes as written.
 func (b *limitedBuffer) Write(body []byte) (int, error) {
 	size := len(body)
 	if len(b.body)+size > b.limit {

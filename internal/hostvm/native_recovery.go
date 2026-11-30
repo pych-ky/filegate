@@ -1,3 +1,4 @@
+// Recovery and stop evidence for supervised native processes.
 package hostvm
 
 import (
@@ -5,11 +6,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// RecordedChildren reads the child identities recorded for the process group.
 func RecordedChildren(events []Object, group int64) ([]Object, error) {
 	ready := []Object{}
 	guardians := []Object{}
@@ -66,9 +69,13 @@ func RecordedChildren(events []Object, group int64) ([]Object, error) {
 	}
 	return children, nil
 }
+
+// validDirectoryIdentity checks the fields of a saved directory identity.
 func validDirectoryIdentity(value Object) bool {
 	return Fields(value, "device", "inode") && Int(value, "device") > 0 && Int(value, "inode") > 0
 }
+
+// PreviousBootProof collects evidence of a run from a previous boot.
 func (r *Runtime) PreviousBootProof(out string, req Object, profile Profile) (Object, error) {
 	plan, control, planSHA, e := r.ReadPlan(out, req, profile)
 	if e != nil {
@@ -121,12 +128,16 @@ func (r *Runtime) PreviousBootProof(out string, req Object, profile Profile) (Ob
 	}
 	return Merge(Binding(req), Object{"kind": "native_previous_boot", "native_intent_sha256": planSHA, "preparation_intent_sha256": HashBytes(prepBytes), "prepared_identity_sha256": HashBytes(preparedBytes), "native_directory_sha256": controlSHA, "previous_boot_uuid": plan["boot_session_uuid"], "observed_boot_uuid": boot, "control_directory": control, "control_directory_identity": nullableObject(controlIdentity), "run_directory": run, "run_directory_identity": runIdentity, "boot_changed": true, "service_absent": true}), nil
 }
+
+// nullableObject represents a missing object as JSON null.
 func nullableObject(m Object) any {
 	if m == nil {
 		return nil
 	}
 	return m
 }
+
+// ValidatePreviousBoot checks the evidence bound to the previous boot.
 func (r *Runtime) ValidatePreviousBoot(out string, req, native Object, profile Profile) error {
 	current, e := r.PreviousBootProof(out, req, profile)
 	if e != nil {
@@ -141,6 +152,8 @@ func (r *Runtime) ValidatePreviousBoot(out string, req, native Object, profile P
 	}
 	return nil
 }
+
+// RecoverNative recovers the watchdog's recorded state.
 func (r *Runtime) RecoverNative(out string, req Object, profile Profile) (Object, error) {
 	plan, control, planSHA, e := r.ReadPlan(out, req, profile)
 	if e != nil {
@@ -180,7 +193,7 @@ func (r *Runtime) RecoverNative(out string, req Object, profile Profile) (Object
 		if e != nil {
 			return nil, e
 		}
-		args := []string{"/bin/launchctl", "bootstrap", "gui/" + itoa(os.Getuid()), filepath.Join(control, "watchdog.plist")}
+		args := []string{"/bin/launchctl", "bootstrap", "gui/" + strconv.Itoa(os.Getuid()), filepath.Join(control, "watchdog.plist")}
 		body, _ := Canonical(args)
 		stopped, e := VerifyStopped(owner)
 		if e != nil || Str(owner, "kind") != "native_bootstrap_group" || Str(owner, "command_sha256") != HashBytes(body) || !Bool(stopped, "stop_verified") {
@@ -472,12 +485,16 @@ func (r *Runtime) RecoverNative(out string, req Object, profile Profile) (Object
 	}
 	return report, nil
 }
+
+// identityIf returns the directory identity when the path exists.
 func identityIf(exists bool, s unix.Stat_t) Object {
 	if !exists {
 		return nil
 	}
 	return DirectoryIdentity(s)
 }
+
+// StoppedGroupIdentities collects evidence of the stopped process group.
 func StoppedGroupIdentities(native Object) ([]Object, error) {
 	events := objectsFromList(native["events"])
 	starts := []Object{}
@@ -510,6 +527,8 @@ func StoppedGroupIdentities(native Object) ([]Object, error) {
 	}
 	return expected, nil
 }
+
+// NativeChecks checks the native report and selects the outcome.
 func (r *Runtime) NativeChecks(native Object) (string, error) {
 	terminal := Map(native, "terminal")
 	kind := Str(native, "kind")
@@ -576,6 +595,8 @@ func (r *Runtime) NativeChecks(native Object) (string, error) {
 	}
 	return "native_unstarted", nil
 }
+
+// SyncStopProof persists the stop evidence for the run.
 func (r *Runtime) SyncStopProof(out, run string, native Object) error {
 	control := Str(native, "control_directory")
 	identity := Map(native, "control_directory_identity")
@@ -631,7 +652,7 @@ func (r *Runtime) SyncStopProof(out, run string, native Object) error {
 	if e != nil {
 		return e
 	}
-	if fixtureAllowed(Str(config, "fixture")) {
+	if fixtureAllowed(Str(config, "fixture"), true) {
 		exchangeLimit = 4 << 20
 	}
 	for _, name := range []string{"prepared.json", "exchange.json"} {

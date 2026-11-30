@@ -1,3 +1,4 @@
+// Execution and recovery of the registered official update runtime.
 package update
 
 import (
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// runtimeRecord loads the persisted runtime request and checks its digest binding.
 func (s *Store) runtimeRecord(r *Runtime, id string) (string, string, error) {
 	if r == nil || r.current() != nil || !identifier.MatchString(id) {
 		return "", "", Invalid
@@ -24,6 +26,7 @@ func (s *Store) runtimeRecord(r *Runtime, id string) (string, string, error) {
 	return directory, state, nil
 }
 
+// ExecuteRuntime executes the registered update and settles its validated result.
 func (s *Store) ExecuteRuntime(ctx context.Context, runtime *Runtime, id string, capacity func(int64) error) (RuntimeResult, error) {
 	result := RuntimeResult{UpdateID: id}
 	directory, state, err := s.runtimeRecord(runtime, id)
@@ -101,6 +104,7 @@ func (s *Store) ExecuteRuntime(ctx context.Context, runtime *Runtime, id string,
 	return settled, err
 }
 
+// runtimeReason maps a runtime failure to its recorded reason code.
 func runtimeReason(err error) string {
 	if err == nil {
 		return ""
@@ -115,6 +119,7 @@ func runtimeReason(err error) string {
 	}
 }
 
+// AbortRuntime stops and settles an interrupted registered update.
 func (s *Store) AbortRuntime(runtime *Runtime, id, reason string) error {
 	if _, _, err := s.runtimeRecord(runtime, id); err != nil {
 		return err
@@ -123,6 +128,7 @@ func (s *Store) AbortRuntime(runtime *Runtime, id, reason string) error {
 	if err != nil {
 		return err
 	}
+	// Reconcile the recovered stop result with the saved attempt and control state.
 	_, err = s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -139,6 +145,7 @@ func (s *Store) AbortRuntime(runtime *Runtime, id, reason string) error {
 	return err
 }
 
+// RecoverRuntime reconciles a registered update left incomplete by a previous service run.
 func (s *Store) RecoverRuntime(runtime *Runtime, id string) (RuntimeResult, error) {
 	result := RuntimeResult{UpdateID: id}
 	directory, state, err := s.runtimeRecord(runtime, id)

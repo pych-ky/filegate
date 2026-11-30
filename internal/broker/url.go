@@ -1,3 +1,4 @@
+// Queued URL input coordination and pending intake accounting.
 package broker
 
 import "context"
@@ -8,6 +9,7 @@ type urlIntake struct {
 	objectID string
 }
 
+// startNextURLLocked starts the next queued URL input when its acquisition slot is free.
 func (b *Broker) startNextURLLocked() {
 	if b.closed || b.recoveryBlocked || len(b.active) != 0 || len(b.urlQueue) == 0 {
 		return
@@ -24,11 +26,14 @@ func (b *Broker) startNextURLLocked() {
 		return
 	}
 	ctx, stopCause := context.WithCancelCause(context.Background())
+	// Translate a stop request to the regular cancellation cause.
 	run := &ingestRun{cancel: func() { stopCause(context.Canceled) }, stopCause: stopCause, done: make(chan struct{})}
 	b.active[next.job.JobID] = run
+	// Acquire the queued URL without blocking the broker lock.
 	go func() { b.acquireInput(ctx, next.request, nil, next.job, next.objectID, run) }()
 }
 
+// pendingInputs totals the bytes reserved for pending input acquisition.
 func (b *Broker) pendingInputs(q queryer) (int64, error) {
 	var count int64
 	if q.QueryRowContext(context.Background(), "SELECT count(*) FROM reservations").Scan(&count) != nil {

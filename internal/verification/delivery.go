@@ -1,3 +1,4 @@
+// Check installation and delivery against protected runtime evidence.
 package verification
 
 import (
@@ -62,8 +63,10 @@ var deliveryJobID = regexp.MustCompile(`^job_[0-9a-f]{32}$`)
 var deliveryTables = []string{"jobs", "attempts", "objects", "intakes", "reservations", "runtime_runs", "runtime_finalizations", "scan_definition_snapshots", "scan_release_snapshots", "scan_queue", "resource_pins", "releases", "release_publication_attempts", "release_authorizations", "release_destinations", "release_reservations", "release_tombstones", "update_attempts", "update_adoptions", "update_runtime", "update_waiters", "update_definition_caches", "update_retention"}
 var deliveryProtectedTables = []string{"update_attempts", "update_adoptions", "update_runtime", "update_waiters", "update_definition_caches", "update_retention"}
 
+// init registers the current delivery suite.
 func init() { Register("delivery-current", runDeliveryCurrent) }
 
+// deliverySafePath checks whether a path is suitable for a delivery artifact.
 func deliverySafePath(path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return false
@@ -79,6 +82,8 @@ func deliverySafePath(path string) bool {
 	}
 	return true
 }
+
+// deliveryRead reads a bounded delivery artifact from an approved path.
 func deliveryRead(path string, maximum int64) []byte {
 	if !deliverySafePath(path) {
 		panic(Failure{"DELIVERY_NONSECRET_ARTIFACT_REQUIRED"})
@@ -106,12 +111,28 @@ func deliveryRead(path string, maximum int64) []byte {
 	}
 	return body
 }
+
+// readVerificationPlan decodes one reviewed plan and returns the digest of its original bytes.
+func readVerificationPlan(path string, plan any, trailingDataCode string) string {
+	body := deliveryRead(path, 65536)
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	Must(decoder.Decode(plan))
+	if decoder.Decode(new(any)) != io.EOF {
+		panic(Failure{trailingDataCode})
+	}
+	return Digest(body)
+}
+
+// deliveryReference reads a referenced artifact and check its recorded digest.
 func deliveryReference(h *Harness, label string, ref deliveryRef, maximum int64) []byte {
 	h.Check(label+"_reference", deliveryDigest.MatchString(ref.SHA256))
 	body := deliveryRead(ref.Path, maximum)
 	h.Check(label+"_sha256", Digest(body) == ref.SHA256)
 	return body
 }
+
+// deliveryPrivate verifies the delivery path is canonical and owner-accessible only.
 func deliveryPrivate(h *Harness, label, path string) Object {
 	h.Check(label+"_canonical_path", deliverySafePath(path))
 	canonical, err := filepath.EvalSymlinks(path)
@@ -121,6 +142,8 @@ func deliveryPrivate(h *Harness, label, path string) Object {
 	h.Check(label+"_owned_private_directory", canonical == path && info.Mode&unix.S_IFMT == unix.S_IFDIR && info.Mode&07777 == 0700 && info.Uid == uint32(os.Getuid()))
 	return Object{"device": uint64(info.Dev), "inode": info.Ino, "uid": info.Uid}
 }
+
+// deliveryBinary verifies the referenced binary format and digest.
 func deliveryBinary(h *Harness, label string, ref deliveryRef, entry string) {
 	body := deliveryReference(h, label, ref, 128<<20)
 	h.Check(label+"_native_macho", len(body) >= 4 && bytes.Equal(body[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}))
@@ -136,6 +159,8 @@ func deliveryBinary(h *Harness, label string, ref deliveryRef, entry string) {
 	h.Check(label+"_darwin_arm64", settings["GOOS"] == "darwin" && settings["GOARCH"] == "arm64")
 	h.Record[label+"_go_build"] = Object{"version": build.GoVersion, "entry": build.Path, "settings": settings}
 }
+
+// deliveryRowSnapshot reads the delivery evidence tables.
 func deliveryRowSnapshot(h *Harness) Object {
 	result := Object{}
 	for _, table := range deliveryTables {
@@ -159,6 +184,8 @@ func deliveryRowSnapshot(h *Harness) Object {
 	}
 	return result
 }
+
+// deliveryInvariant projects update metadata that must remain stable.
 func deliveryInvariant(control Object) Object {
 	value := Object{}
 	for _, key := range []string{"binding", "generation", "state", "snapshot", "snapshot_sha256", "next_allowed_utc", "definition", "last_update_id", "active_update_id"} {
@@ -166,6 +193,8 @@ func deliveryInvariant(control Object) Object {
 	}
 	return value
 }
+
+// deliveryProtected reads the protected rows for before-and-after comparison.
 func deliveryProtected(rows Object) Object {
 	out := Object{}
 	for _, table := range deliveryProtectedTables {
@@ -173,6 +202,8 @@ func deliveryProtected(rows Object) Object {
 	}
 	return out
 }
+
+// deliveryOriginal checks the stored original and its recorded job identity.
 func deliveryOriginal(h *Harness, plan deliveryPlan) Object {
 	rows := QueryObjects(h, "SELECT data FROM jobs WHERE id=?", plan.Original.JobID)
 	h.Check("existing_original_job", len(rows) == 1)
@@ -186,18 +217,23 @@ func deliveryOriginal(h *Harness, plan deliveryPlan) Object {
 	h.Check("original_sha256_preserved", FileDigest(path) == plan.Original.SHA256)
 	return receipt
 }
+
+// deliveryPrevious loads prior delivery evidence for the same plan.
 func deliveryPrevious(h *Harness, label string, ref *deliveryRef, phase string, plan deliveryPlan) Object {
 	h.Check(label+"_supplied", ref != nil)
 	value := Decode(deliveryReference(h, label, *ref, 4<<20))
 	h.Check(label+"_passed_same_existing_installation", Bool(value, "passed") && Str(value, "kind") == "filegate-delivery-phase" && Str(value, "delivery_mode") == phase && Str(value, "existing_data_directory") == h.Data && Str(value, "expected_uuid") == plan.ExpectedUUID && Str(value, "delivery_original_job_id") == plan.Original.JobID)
 	return value
 }
+
+// deliveryBaseline compares the supplied baseline with the existing delivery state.
 func deliveryBaseline(h *Harness, plan deliveryPlan, identity Object) Object {
 	value := deliveryPrevious(h, "delivery_baseline", plan.Baseline, "capture", plan)
 	h.Check("same_existing_directory_identity", Equal(value["data_identity"], identity))
 	return Map(value, "baseline")
 }
 
+// deliveryMetadata verifies the installed binaries and delivery metadata.
 func deliveryMetadata(h *Harness, plan deliveryPlan, control Object) Object {
 	deliveryPrivate(h, "installed_prefix", plan.Prefix)
 	product := filepath.Join(plan.Prefix, "versions", plan.Product.SHA256, "filegate")
@@ -252,12 +288,16 @@ func deliveryMetadata(h *Harness, plan deliveryPlan, control Object) Object {
 	deliveryLauncher(h, plan, registration)
 	return registration
 }
+
+// deliveryQuote quotes a launcher argument for comparison.
 func deliveryQuote(value string) string {
 	if regexp.MustCompile(`^[a-zA-Z0-9_@%+=:,./-]+$`).MatchString(value) {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
+
+// deliveryLauncher compares the installed launcher with the expected service launch.
 func deliveryLauncher(h *Harness, plan deliveryPlan, registration Object) {
 	args := plan.ServeArguments
 	h.Check("launcher_fixed_serve_prefix", len(args) >= 4 && args[0] == filepath.Join(plan.Prefix, "current/filegate") && args[1] == "--data-dir" && args[2] == h.Data && args[3] == "serve" && (len(args)-4)%2 == 0)
@@ -291,6 +331,18 @@ func deliveryLauncher(h *Harness, plan deliveryPlan, registration Object) {
 	h.Record["launcher_proof_scope"] = "exact finite launcher bytes; Go Mach-O product and direct Go runtime runners; no process tracing or GUI dispatch"
 }
 
+// deliveryDefinitionFresh checks that both clocks are within the verification window on the same boot.
+func deliveryDefinitionFresh(definition Object, now updatecontrol.Clock) bool {
+	const maxAge = 23*time.Hour + 50*time.Minute
+	confirmed := Map(definition, "confirmed")
+	utc := Int(confirmed, "utc")
+	continuousNS := uint64(Int(confirmed, "continuous_ns"))
+	return now.Boot == Str(confirmed, "boot") &&
+		now.UTC >= utc && now.UTC-utc <= int64(maxAge/time.Second) &&
+		now.ContinuousNS >= continuousNS && now.ContinuousNS-continuousNS <= uint64(maxAge)
+}
+
+// deliveryAdoption checks that the recorded update was actually adopted.
 func deliveryAdoption(h *Harness, control, registration Object) Object {
 	definition := Map(control, "definition")
 	id := Str(definition, "update_id")
@@ -350,6 +402,7 @@ func deliveryAdoption(h *Harness, control, registration Object) Object {
 	return value
 }
 
+// deliveryService verifies the installed broker on its local socket.
 func deliveryService(h *Harness, plan deliveryPlan) Object {
 	h.Check("delivery_peer_identity_host", runtime.GOOS == "darwin")
 	connection, err := net.DialTimeout("unix", h.Socket, 5*time.Second)
@@ -379,11 +432,15 @@ func deliveryService(h *Harness, plan deliveryPlan) Object {
 	h.Check("ordinary_cli_destinations_available", code == 0)
 	return Object{"pid": pid, "start_abstime": identity["start_abstime"], "uid": identity["uid"], "binary_sha256": plan.Product.SHA256}
 }
+
+// deliveryInspect inspects the existing original with the ordinary CLI.
 func deliveryInspect(h *Harness, plan deliveryPlan) Object {
 	code, job := h.CLI("inspect", plan.Original.JobID)
 	h.Check("ordinary_existing_job_available", code == 0 && Str(job, "job_id") == plan.Original.JobID && Str(job, "input_receipt", "sha256") == plan.Original.SHA256 && Int(job, "input_receipt", "byte_size") == plan.Original.Bytes && Bool(job, "input_receipt", "content_available"))
 	return job
 }
+
+// deliveryScanProof binds the inspected job to recorded scan evidence.
 func deliveryScanProof(h *Harness, plan deliveryPlan, job, definition Object) Object {
 	attempt := Str(job, "attempt_id")
 	h.Check("genuine_installed_host_PASS", Str(job, "phase") == "FINISHED" && Str(job, "verdict") == "PASS" && Bool(job, "coverage", "required_checks_complete") && Bool(job, "runtime_cleanup_complete") && Bool(job, "release", "eligible"))
@@ -445,6 +502,8 @@ func deliveryScanProof(h *Harness, plan deliveryPlan, job, definition Object) Ob
 	h.Check("genuine_scan_300_seconds_and_no_network", Str(config, "owner_kind") == "scan" && Int(config, "continuous_deadline_ns")-Int(config, "continuous_start_ns") == 300000000000 && nicNone && Str(config, "helper_pins", Str(definition, "image_path")) == Str(definition, "image", "sha256"))
 	return Object{"attempt_id": attempt, "report": Object{"path": filepath.Join(out, "report.json"), "sha256": Digest(reportBody)}, "native": Object{"path": filepath.Join(out, "watchdog/results.json"), "sha256": Digest(nativeBody)}, "runner_sha256": plan.Scan.Runner.SHA256}
 }
+
+// deliveryCheckDelta verifies that only the expected delivery rows changed.
 func deliveryCheckDelta(h *Harness, before, after Object, phase, job, attempt, release, destination string) {
 	allowed := map[string]string{}
 	if phase == "rescan" {
@@ -477,6 +536,8 @@ func deliveryCheckDelta(h *Harness, before, after Object, phase, job, attempt, r
 		}
 	}
 }
+
+// deliveryPublication checks the publication receipt and original digest.
 func deliveryPublication(h *Harness, plan deliveryPlan, published Object) {
 	h.Check("committed_same_original_publication", Str(published, "job_id") == plan.Original.JobID && Str(published, "destination_id") == plan.Destination.ID && Str(published, "state") == "COMMITTED" && Bool(published, "success") && Bool(published, "publication_confirmed") && Bool(published, "resources_finalized"))
 	name := Str(published, "output_name")
@@ -491,9 +552,7 @@ func deliveryPublication(h *Harness, plan deliveryPlan, published Object) {
 	h.Record["publication_file"] = Object{"path": path, "sha256": plan.Original.SHA256, "byte_size": plan.Original.Bytes}
 }
 
-func deliveryMapping() Object {
-	return Object{"old_sources": []Object{{"path": "final-stage3-metadata-e2e-20261104/run.py", "sha256": "78a8cac89008b3152be6fe0928c85f11490f971ca2d23e99a4770de30b02e677", "original_condition_count": 45}, {"path": "final-local-placement-20261104/run.py", "sha256": "e54ebad7e765bf93b23d9082c399c945fb72b0403ce6801752a15e3b94f2b04c", "original_condition_count": 61}}, "covered": []string{"existing installation UUID, ban snapshot, definition and unchanged update history", "schema2 normal registration and pinned direct Go runners/helpers", "adopted signatures through durable fixed-adapter Final and current definition/image hashes", "installed manifest binary/customer flag and reviewed source binding", "reviewed ordinary Go launcher without an interpreter invocation", "one existing harmless original SHA", "public CLI real rescan PASS, publication and restart persistence in separate phases"}, "not_replayed": []string{"legacy/default/qualified installer matrix and synthetic negative install/tamper fixtures", "installation, runtime replacement, service lifecycle, launcher placement and browser launch; root owns those operations", "all original 45 and 61 conditions as unconditional equal-scope assertions", "all historical fixture directories or arbitrary original files; this suite checks the reviewed existing job"}, "old_python_execution_required": false}
-}
+// runDeliveryCurrent captures or verify the delivery state of an existing installation.
 func runDeliveryCurrent(h *Harness) {
 	mode := h.Mode
 	if mode == "" {
@@ -501,14 +560,8 @@ func runDeliveryCurrent(h *Harness) {
 	}
 	h.Check("delivery_phase", mode == "capture" || mode == "metadata" || mode == "available" || mode == "rescan" || mode == "release" || mode == "reopen")
 	h.Check("delivery_existing_state_and_reviewed_plan_required", h.Paths["state-directory"] != "" && h.BinaryProof != "")
-	body := deliveryRead(h.BinaryProof, 65536)
 	var plan deliveryPlan
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	Must(decoder.Decode(&plan))
-	if decoder.Decode(new(any)) != io.EOF {
-		panic(Failure{"DELIVERY_PLAN_TRAILING_DATA"})
-	}
+	planSHA := readVerificationPlan(h.BinaryProof, &plan, "DELIVERY_PLAN_TRAILING_DATA")
 	h.Check("delivery_reviewed_scope", plan.Schema == 1 && plan.DataDirectory == h.Paths["state-directory"] && deliveryJobID.MatchString(plan.Original.JobID) && deliveryDigest.MatchString(plan.Original.SHA256) && plan.Original.Bytes > 0 && plan.ExpectedUUID != "")
 	h.Data = plan.DataDirectory
 	h.Socket = filepath.Join(h.Data, "filegate.sock")
@@ -520,7 +573,7 @@ func runDeliveryCurrent(h *Harness) {
 	h.Record["data_identity"] = identity
 	h.Record["expected_uuid"] = plan.ExpectedUUID
 	h.Record["delivery_original_job_id"] = plan.Original.JobID
-	h.Record["delivery_plan_sha256"] = Digest(body)
+	h.Record["delivery_plan_sha256"] = planSHA
 	h.Record["reviewed_stage3_completed"] = plan.Stage3Completed
 	h.Record["existing_files_copied"] = false
 	h.Record["db_seeded_or_clock_changed"] = false
@@ -528,8 +581,6 @@ func runDeliveryCurrent(h *Harness) {
 	h.Record["service_lifecycle_owned_by_root"] = true
 	h.Record["UI_or_bootstrap_requested"] = false
 	h.Record["delivery_complete"] = false
-	h.Record["legacy_mapping"] = deliveryMapping()
-	WriteJSON(filepath.Join(h.Out, "delivery-scope-mapping.json"), deliveryMapping())
 	initial := SnapshotUpdate(filepath.Join(h.Data, "state.sqlite"), true, false)
 	control := Map(initial, "control")
 	h.Check("same_reviewed_original_UUID", Str(control, "snapshot", "uuid") == plan.ExpectedUUID)
@@ -568,8 +619,7 @@ func runDeliveryCurrent(h *Harness) {
 	case "rescan":
 		now, err := updatecontrol.ReadClock()
 		Must(err)
-		confirmed := Map(definition, "confirmed")
-		h.Check("fresh_existing_definition_before_rescan_no_update", now.Boot == Str(confirmed, "boot") && now.UTC >= Int(confirmed, "utc") && now.UTC-Int(confirmed, "utc") <= 85800 && now.ContinuousNS >= uint64(Int(confirmed, "continuous_ns")) && now.ContinuousNS-uint64(Int(confirmed, "continuous_ns")) <= 85800000000000)
+		h.Check("fresh_existing_definition_before_rescan_no_update", deliveryDefinitionFresh(definition, now))
 		oldAttempt := Str(job, "attempt_id")
 		code, rescan := h.CLI("rescan", plan.Original.JobID)
 		attempt = Str(rescan, "attempt_id")

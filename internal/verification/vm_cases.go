@@ -1,3 +1,4 @@
+// Run VM verification for scans, documents, and URL intake.
 package verification
 
 import (
@@ -13,12 +14,15 @@ import (
 	"filegate.local/filegate/internal/hostvm"
 )
 
+// init registers the VM case suites.
 func init() {
 	Register("vm", runVM)
 	Register("documents", runVMDocuments)
 	Register("url", runVMURL)
 	Register("product-av-vm", runProductAVVM)
 }
+
+// runVM checks the selected VM cases using the verified runtime.
 func runVM(h *Harness) {
 	s := newVMSuite(h)
 	defer s.finish()
@@ -82,6 +86,8 @@ func runVM(h *Harness) {
 	h.Check("broker_death_recovers_hold", Str(job, "phase") == "FAILED" && Str(job, "verdict") == "HOLD" && Contains(Get(job, "execution_errors"), "INTERRUPTED"))
 	s.persist("broker-death", receipt, job, directory, false)
 }
+
+// runVMDocuments verifies document handling using the VM fixture corpus.
 func runVMDocuments(h *Harness) {
 	s := newVMSuite(h)
 	defer s.finish()
@@ -128,8 +134,11 @@ func runVMDocuments(h *Harness) {
 		h.Check(Str(test, "name")+"_restart_preserves_hold", status == 200 && Str(job, "verdict") == "HOLD" && Equal(job, Get(saved, "job")))
 	}
 }
+
+// runVMURL verifies URL intake using a local VM test network fixture.
 func runVMURL(h *Harness) {
 	info, stopNetwork := StartNetworkFixture(h)
+	// Stop the local network fixture and check its request counts.
 	defer func() {
 		stopNetwork()
 		h.Check("url_fixture_exact_counts", Equal(h.Record["tls_fixture_counts"], Object{"/ok": 1, "/hash": 1, "/broken": 1, "/status": 1}))
@@ -147,6 +156,7 @@ func runVMURL(h *Harness) {
 		h.Check("gates_closed", GatesClosed(h.Start()))
 	}
 	defer h.Stop(false)
+	// Submit a URL to the local verification transport.
 	submit := func(path, expected string) (int, Object) {
 		url := "https://example.com/" + path + "?synthetic=PRIVATE_URL_QUERY_MARKER"
 		return h.CLIInput([]byte(url+"\n"), "submit", "url", "--url-stdin", "--idempotency-key", "url-"+path, "--expected-type", "txt", "--expected-sha256", expected)
@@ -200,6 +210,8 @@ func runVMURL(h *Harness) {
 	h.Check("url_query_not_persisted_or_logged", !leaked)
 	h.Record["expected_fixture_counts"] = Object{"/ok": 1, "/hash": 1, "/broken": 1, "/status": 1}
 }
+
+// runProductAVVM verifies the product AV path with its recorded VM build.
 func runProductAVVM(h *Harness) {
 	s := newVMSuite(h)
 	build := ReadJSON(filepath.Join(h.Workspace, "experiments/vm/evidence/build.json"))
@@ -237,6 +249,7 @@ func runProductAVVM(h *Harness) {
 		name := Str(expected, "id")
 		h.Check(name+"_result", Bool(test, "passed") && Int(actual, "schema_version") == 1 && Str(engine, "process_status") == "completed" && Bool(engine, "results_complete") && Bool(engine, "binding_verified") && Get(engine, "av_result") == Get(expected, "expected_av_result") && len(List(engine, "reason_codes")) == 0 && Int(engine, "required_input_count") == Int(expected, "expected_required_count") && Int(engine, "normal_result_count") == Int(expected, "expected_required_count") && int64(len(List(engine, "confirmed_detections"))) == Int(expected, "expected_detected_count"))
 		required, normal := map[string]bool{}, map[string]bool{}
+		// Build a key from the reported artifact identity.
 		key := func(item any) string {
 			return string(Encoded([]any{Get(item, "object_id"), Get(item, "sha256"), Get(item, "byte_size")}))
 		}

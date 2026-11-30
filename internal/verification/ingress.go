@@ -1,8 +1,10 @@
+// Verify the local ingress protocol and connection contracts.
 package verification
 
 import (
 	"bytes"
 	"context"
+	"debug/buildinfo"
 	"encoding/binary"
 	"io"
 	"net"
@@ -10,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
 
+// init registers the local protocol verification suite.
 func init() { Register("ingress-protocol", runIngress) }
+
+// VerifyBinaryProof checks that the verification binary matches its build evidence.
 func VerifyBinaryProof(h *Harness) {
 	h.Check("binary_proof_supplied", h.BinaryProof != "")
 	proof := ReadJSON(h.BinaryProof)
@@ -30,6 +34,8 @@ func VerifyBinaryProof(h *Harness) {
 	Write(filepath.Join(h.Out, "binary-proof.json"), Read(h.BinaryProof))
 	h.Record["binary_proof_sha256"] = FileDigest(h.BinaryProof)
 }
+
+// probe sends an input to the local verification listener and reads its response.
 func probe(connect func() net.Conn, request []byte) ([]byte, bool) {
 	c := connect()
 	defer c.Close()
@@ -48,6 +54,7 @@ func probe(connect func() net.Conn, request []byte) ([]byte, bool) {
 	return body, false
 }
 
+// h2Settings checks the local HTTP/2 connection settings.
 func h2Settings(h *Harness, name string, connect func() net.Conn) {
 	c := connect()
 	defer c.Close()
@@ -112,9 +119,12 @@ func h2Settings(h *Harness, name string, connect func() net.Conn) {
 	h.Record[name+"_http2_settings"] = settings
 	h.Check(name+"_http2_connection_and_stream_limits", received && settingsAcknowledged && pingAcknowledged && Int(settings, "max_concurrent_streams") == 20 && Int(settings, "stream_receive_window") == 4<<10 && Int(settings, "max_read_frame_size") == 16<<10 && window == 65535)
 }
+
+// h2Requests checks local HTTP/2 request handling.
 func h2Requests(h *Harness, name, origin, bootstrap string, connect func() net.Conn) {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
+	// Connect the HTTP/2 client to the selected local listener.
 	transport := &http.Transport{Protocols: protocols, MaxConnsPerHost: 1, HTTP2: &http.HTTP2Config{StrictMaxConcurrentRequests: true}, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		c := connect()
 		_ = c.SetDeadline(time.Time{})
@@ -124,6 +134,7 @@ func h2Requests(h *Harness, name, origin, bootstrap string, connect func() net.C
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	session := ""
 	observations := []Object{}
+	// Send one HTTP/2 verification request and record its response.
 	request := func(label, method, path string, value any, headers map[string]string, auth bool) (int, Object) {
 		var body []byte
 		if value != nil {
@@ -189,13 +200,27 @@ func h2Requests(h *Harness, name, origin, bootstrap string, connect func() net.C
 		h.Record["http2_session_values_not_recorded"] = true
 	}
 }
+
+// runIngress checks the supported protocol behavior on both local listeners.
 func runIngress(h *Harness) {
 	VerifyBinaryProof(h)
 	h.Record["scope"] = "plaintext ingress protocol selection on UDS and loopback; no browser"
 	h.Record["http2_ingress_enabled"] = true
 	h.Record["not_demonstrated"] = []string{"HTTP/2 unread-body replay", "AV or release"}
 	h.Record["prior_knowledge_http2"] = true
-	h.Record["http2_stdlib_sources_sha256"] = Object{"http2.go": FileDigest(filepath.Join(runtime.GOROOT(), "src/net/http/http2.go")), "http2_server.go": FileDigest(filepath.Join(runtime.GOROOT(), "src/net/http/internal/http2/server.go")), "http2_flow.go": FileDigest(filepath.Join(runtime.GOROOT(), "src/net/http/internal/http2/flow.go")), "transport.go": FileDigest(filepath.Join(runtime.GOROOT(), "src/net/http/transport.go"))}
+	toolchain := Execute(h.Root, []string{"go", "env", "-json", "GOROOT", "GOVERSION"}, nil, 5*time.Second)
+	h.Check("http2_toolchain_environment", toolchain.ExitCode == 0)
+	settings := Decode(toolchain.Stdout)
+	root := Str(settings, "GOROOT")
+	build, err := buildinfo.ReadFile(h.Binary)
+	h.Check("http2_toolchain_matches_binary", err == nil && filepath.IsAbs(root) && build.GoVersion == Str(settings, "GOVERSION"))
+	httpSource := filepath.Join(root, "src/net/http")
+	h.Record["http2_stdlib_sources_sha256"] = Object{
+		"http2.go":        FileDigest(filepath.Join(httpSource, "http2.go")),
+		"http2_server.go": FileDigest(filepath.Join(httpSource, "internal/http2/server.go")),
+		"http2_flow.go":   FileDigest(filepath.Join(httpSource, "internal/http2/flow.go")),
+		"transport.go":    FileDigest(filepath.Join(httpSource, "transport.go")),
+	}
 	health := h.Start()
 	h.Check("gates_closed", Get(health, "stage0_passed") == false && Get(health, "pass_enabled") == false && Get(health, "release_enabled") == false)
 	status, bootstrap := h.Request("POST", "/v1/ui/bootstrap", Object{}, nil, nil)
@@ -206,6 +231,7 @@ func runIngress(h *Harness) {
 	for _, target := range []struct {
 		name, host string
 		connect    func() net.Conn
+		// Connect the verification probe to the local TCP listener.
 	}{{"uds", "filegate", h.Connect}, {"loopback", endpoint.Host, func() net.Conn {
 		c, err := net.DialTimeout("tcp", endpoint.Host, 3*time.Second)
 		Must(err)

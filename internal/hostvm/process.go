@@ -1,3 +1,4 @@
+// Process identities and ownership records for controlled launches.
 package hostvm
 
 import (
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +22,7 @@ var runPattern = regexp.MustCompile(`^/private/tmp/filegate-vm-[0-9a-f]{32}$`)
 var controlPattern = regexp.MustCompile(`^/private/tmp/fgw-[0-9a-f]{32}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// Clock reads the host clock used by the runtime.
 func (r *Runtime) Clock() (uint64, error) {
 	ctx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
@@ -33,15 +36,8 @@ func (r *Runtime) Clock() (uint64, error) {
 	}
 	return uint64(v), nil
 }
-func (r *Runtime) HostVersion() (Object, error) {
-	ctx, c := context.WithTimeout(context.Background(), 5*time.Second)
-	defer c()
-	b, e := exec.CommandContext(ctx, "/usr/bin/sw_vers").Output()
-	if e != nil {
-		return nil, e
-	}
-	return Object{"os": string(b), "machine": hostMachine(), "uid": os.Getuid()}, nil
-}
+
+// NativePlatform collects the native host platform details.
 func (r *Runtime) NativePlatform() (Object, error) {
 	ctx, c := context.WithTimeout(context.Background(), 5*time.Second)
 	defer c()
@@ -51,6 +47,8 @@ func (r *Runtime) NativePlatform() (Object, error) {
 	}
 	return Decode(b)
 }
+
+// ProcessIdentity normalizes a recorded process identity and role.
 func ProcessIdentity(m Object, role string) (Object, error) {
 	pid, pok := Num(m["pid"])
 	start, sok := Uint(m, "start_abstime")
@@ -62,6 +60,8 @@ func ProcessIdentity(m Object, role string) (Object, error) {
 	}
 	return Object{"pid": pid, "start_abstime": start, "role": role}, nil
 }
+
+// IdentityReadback compares a recorded identity with the current process.
 func IdentityReadback(identity Object) Object {
 	row := Object{"identity": identity, "same_identity_live": nil}
 	actual, e := NativeIdentity(int(Int(identity, "pid")))
@@ -88,6 +88,8 @@ func IdentityReadback(identity Object) Object {
 	}
 	return row
 }
+
+// ReadbackAll reads back all recorded process identities.
 func ReadbackAll(identities []Object) []any {
 	rows := make([]any, 0, len(identities))
 	for _, id := range identities {
@@ -95,6 +97,8 @@ func ReadbackAll(identities []Object) []any {
 	}
 	return rows
 }
+
+// AllExited checks whether all tracked processes exited.
 func AllExited(rows []any) bool {
 	if len(rows) == 0 {
 		return false
@@ -107,6 +111,8 @@ func AllExited(rows []any) bool {
 	}
 	return true
 }
+
+// validateOwnership validates the recorded ownership of the process group.
 func validateOwnership(m Object) error {
 	leader := Map(m, "leader")
 	if !Fields(m, "schema", "kind", "leader", "command_sha256") || Int(m, "schema") != 1 || Str(m, "kind") != "prepare_process_group" && Str(m, "kind") != "native_bootstrap_group" || !digestPattern.MatchString(Str(m, "command_sha256")) || !Fields(leader, "pid", "start_abstime", "process_group", "uid") || Int(leader, "pid") <= 1 || Int(leader, "pid") >= 1<<31 || Int(leader, "process_group") != Int(leader, "pid") || Int(leader, "start_abstime") <= 0 || Int(leader, "uid") != int64(os.Getuid()) {
@@ -114,6 +120,8 @@ func validateOwnership(m Object) error {
 	}
 	return nil
 }
+
+// ReadOwnership reads and validates a saved ownership record.
 func ReadOwnership(path string) (Object, error) {
 	m, _, e := Read(path, RequestLimit)
 	if e != nil {
@@ -121,8 +129,10 @@ func ReadOwnership(path string) (Object, error) {
 	}
 	return m, validateOwnership(m)
 }
+
+// WriteOwnership writes the ownership record for a controlled command.
 func WriteOwnership(path string, pid int, args []string) (Object, string, error) {
-	kind, e := CheckedArguments(args)
+	kind, e := checkedArguments(args, false)
 	if e != nil {
 		return nil, "", e
 	}
@@ -142,6 +152,8 @@ func WriteOwnership(path string, pid int, args []string) (Object, string, error)
 	sha, e := WriteNew(path, value)
 	return value, sha, e
 }
+
+// VerifyStopped confirms the recorded process group has stopped.
 func VerifyStopped(owner Object) (Object, error) {
 	if e := validateOwnership(owner); e != nil {
 		return nil, e
@@ -157,8 +169,10 @@ func VerifyStopped(owner Object) (Object, error) {
 	}
 	return Object{"stop_verified": back["same_identity_live"] == false && empty, "leader_state": back["state"], "group_empty": empty}, nil
 }
-func CheckedArguments(args []string) (string, error) {
-	if len(args) == 4 && args[0] == "/bin/launchctl" && args[1] == "bootstrap" && args[2] == "gui/"+itoa(os.Getuid()) && filepath.Base(args[3]) == "watchdog.plist" && controlPattern.MatchString(filepath.Dir(args[3])) {
+
+// checkedArguments validates new commands and commands recorded for recovery.
+func checkedArguments(args []string, recovering bool) (string, error) {
+	if len(args) == 4 && args[0] == "/bin/launchctl" && args[1] == "bootstrap" && args[2] == "gui/"+strconv.Itoa(os.Getuid()) && filepath.Base(args[3]) == "watchdog.plist" && controlPattern.MatchString(filepath.Dir(args[3])) {
 		return "native_bootstrap_group", nil
 	}
 	self, e := os.Executable()
@@ -174,7 +188,7 @@ func CheckedArguments(args []string) (string, error) {
 	}
 	switch filepath.Base(self) {
 	case "filegate-vm":
-		if len(args) == 6 && args[1] == "--prepare" && args[2] == "--run-directory" && runPattern.MatchString(args[3]) && args[4] == "--fixture" && fixtureAllowed(args[5]) {
+		if len(args) == 6 && args[1] == "--prepare" && args[2] == "--run-directory" && runPattern.MatchString(args[3]) && args[4] == "--fixture" && fixtureAllowed(args[5], recovering) {
 			return "prepare_process_group", nil
 		}
 		if len(args) == 6 && args[1] == "--prepare" && args[2] == "--run-directory" && runPattern.MatchString(args[3]) && args[4] == "--request" && validRequestPath(args[5], "runtime", "attempt_") {
@@ -191,6 +205,7 @@ func CheckedArguments(args []string) (string, error) {
 	return "", Error("CONTROL_COMMAND_SCOPE_INVALID")
 }
 
+// validFixturePreparation checks that a preparation belongs to the named fixture.
 func validFixturePreparation(manifestPath, requestPath, self string) bool {
 	if !filepath.IsAbs(manifestPath) || filepath.Clean(manifestPath) != manifestPath || filepath.Base(manifestPath) != "update-runtime.json" || filepath.Base(filepath.Dir(manifestPath)) != "build" || filepath.Base(requestPath) != "request.json" {
 		return false
@@ -229,6 +244,8 @@ func validFixturePreparation(manifestPath, requestPath, self string) bool {
 	}
 	return true
 }
+
+// validRequestPath checks the expected location and name of a request.
 func validRequestPath(path, parent, prefix string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) != "request.json" || filepath.Base(filepath.Dir(filepath.Dir(path))) != parent {
 		return false
@@ -240,6 +257,8 @@ func validRequestPath(path, parent, prefix string) bool {
 	actual, e := filepath.EvalSymlinks(path)
 	return e == nil && actual == path
 }
+
+// GateMain handles the internal gated command invocation.
 func GateMain(args []string) (bool, int) {
 	if len(args) == 0 || args[0] != "--gate-locked" {
 		return false, 0
@@ -254,7 +273,7 @@ func GateMain(args []string) (bool, int) {
 		dispatch = rest[1]
 		rest = rest[2:]
 	}
-	kind, e := CheckedArguments(rest)
+	kind, e := checkedArguments(rest, false)
 	if e != nil {
 		return true, 2
 	}
@@ -275,8 +294,10 @@ func GateMain(args []string) (bool, int) {
 	}
 	return true, 0
 }
+
+// ControlledCommand runs the authorized command and tracks its process ownership.
 func ControlledCommand(ctx context.Context, args []string, seconds int, ownershipPath, cwd string, producerFD int, dispatchPath string) (Object, error) {
-	kind, e := CheckedArguments(args)
+	kind, e := checkedArguments(args, false)
 	if e != nil {
 		return nil, e
 	}
@@ -333,6 +354,7 @@ func ControlledCommand(ctx context.Context, args []string, seconds int, ownershi
 	defer outR.Close()
 	reaped := false
 	status := 0
+	// Signal the owned process group when its command has not been reaped.
 	stop := func() error {
 		if reaped {
 			return nil
@@ -342,6 +364,7 @@ func ControlledCommand(ctx context.Context, args []string, seconds int, ownershi
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		return nil
 	}
+	// Wait for the command up to the specified limit.
 	wait := func(limit time.Duration) error {
 		until := time.Now().Add(limit)
 		for {
@@ -366,6 +389,7 @@ func ControlledCommand(ctx context.Context, args []string, seconds int, ownershi
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// Attempt shutdown and reaping if the command has not been reaped.
 	defer func() {
 		if !reaped {
 			_ = stop()
@@ -398,6 +422,7 @@ func ControlledCommand(ctx context.Context, args []string, seconds int, ownershi
 	data := make(chan chunk, 2)
 	closed := make(chan struct{})
 	defer close(closed)
+	// Wait for control input while the command runs.
 	go func() {
 		for {
 			b := make([]byte, 65536)

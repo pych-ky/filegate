@@ -1,3 +1,4 @@
+// Registration, source pins and reservation for official updates.
 package update
 
 import (
@@ -48,11 +49,13 @@ type runtimePinIdentity struct {
 	modified, changed    unix.Timespec
 }
 
+// pinIdentity records the file identity and stat fields used to compare a runtime pin.
 func pinIdentity(info unix.Stat_t) runtimePinIdentity {
 	return runtimePinIdentity{uint64(info.Dev), info.Ino, uint64(info.Nlink), uint32(info.Mode), info.Uid, info.Gid,
 		info.Size, info.Mtim, info.Ctim}
 }
 
+// registeredPin reads and checks a file named in the registered runtime.
 func registeredPin(path, expected string) (runtimePinIdentity, error) {
 	var empty runtimePinIdentity
 	canonical, err := filepath.EvalSymlinks(path)
@@ -77,6 +80,7 @@ func registeredPin(path, expected string) (runtimePinIdentity, error) {
 	return pinIdentity(before), nil
 }
 
+// readRegistration reads the runtime registration from a bounded private file.
 func readRegistration(path string) ([]byte, error) {
 	canonical, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil || !filepath.IsAbs(path) || filepath.Base(path) != RuntimeRegistration || canonical != filepath.Dir(path) {
@@ -107,6 +111,7 @@ func readRegistration(path string) ([]byte, error) {
 	return data, nil
 }
 
+// RegisteredRuntime loads and validates the update registration under the state directory.
 func RegisteredRuntime(dataDirectory string) (*Runtime, error) {
 	if err := CheckRuntimeTransition(dataDirectory); err != nil {
 		return nil, err
@@ -119,6 +124,7 @@ func RegisteredRuntime(dataDirectory string) (*Runtime, error) {
 	return registeredRuntime(path, body, false)
 }
 
+// registeredRuntime validates the registration and its pinned update runner and image.
 func registeredRuntime(path string, body []byte, previous bool) (*Runtime, error) {
 	var m registeredManifest
 	var fields map[string]json.RawMessage
@@ -238,8 +244,10 @@ func registeredRuntime(path string, body []byte, previous bool) (*Runtime, error
 	return &Runtime{manifest: m, digest: sha256Text(body), path: path, pins: pins}, nil
 }
 
+// LibrarySHA256 returns the antivirus library digest bound to the registration.
 func (r *Runtime) LibrarySHA256() string { return r.manifest.LibrarySHA256 }
 
+// current rechecks the currently registered runtime files against their saved pins.
 func (r *Runtime) current() error {
 	if err := CheckRuntimeTransition(filepath.Dir(r.path)); err != nil {
 		return err
@@ -258,6 +266,7 @@ func (r *Runtime) current() error {
 	return nil
 }
 
+// BeginRuntime reserves update resources and persists the registered runtime request.
 func (s *Store) BeginRuntime(r *Runtime, directory, id string, now Clock, admit func(*sql.Tx) error) (Control, Attempt, error) {
 	if r == nil || r.current() != nil || !filepath.IsAbs(directory) || filepath.Clean(directory) != directory || !identifier.MatchString(id) {
 		return Control{}, Attempt{}, Invalid
@@ -265,6 +274,7 @@ func (s *Store) BeginRuntime(r *Runtime, directory, id string, now Clock, admit 
 	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
 		return Control{}, Attempt{}, Invalid
 	}
+	// Reserve the registered runtime only for a matching attempt and library binding.
 	return s.begin(id, now, admit, func(tx *sql.Tx, c Control) error {
 		if c.Binding.FixtureOnly || c.Binding.LibrarySHA256 != r.manifest.LibrarySHA256 {
 			return fmt.Errorf("registered update binding mismatch")

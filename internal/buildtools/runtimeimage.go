@@ -1,3 +1,4 @@
+// Inspection and trimming of runtime image contents.
 package buildtools
 
 import (
@@ -17,6 +18,7 @@ type imageEntry struct {
 	Mode uint32 `json:"mode"`
 }
 
+// pythonPath recognizes Python-related packages and paths excluded from the runtime image.
 func pythonPath(name string) bool {
 	for _, part := range strings.Split(strings.ToLower(name), "/") {
 		if strings.Contains(part, "python") || strings.HasPrefix(part, "py3-") || strings.HasPrefix(part, "pydoc") || strings.HasPrefix(part, "idle3") || strings.HasPrefix(part, "2to3") {
@@ -30,6 +32,7 @@ func pythonPath(name string) bool {
 	return false
 }
 
+// trimCompilerImage removes build-only packages while retaining the approved runtime contents.
 func trimCompilerImage(ctx context.Context, debugfs, image, staging, receiptPath, verification string) (map[string]any, error) {
 	receipt, err := object(receiptPath)
 	if err != nil {
@@ -203,6 +206,7 @@ func trimCompilerImage(ctx context.Context, debugfs, image, staging, receiptPath
 		"metadata_normalization": map[string]any{"input_required_uid": 0, "input_required_gid": 0, "input_permitted_modes": []string{"0444", "0644"}, "normalized_0644_to_0444_paths": normalized, "method": "metadata_only_on_new_derived_image_before_content_and_inode_readback", "baseline_image_changed": false}}, nil
 }
 
+// imageInventory projects the image's detailed inode records to a path and mode inventory.
 func imageInventory(ctx context.Context, debugfs, image string) ([]imageEntry, error) {
 	records, err := imageRecords(ctx, debugfs, image)
 	if err != nil {
@@ -227,6 +231,7 @@ type imageRecord struct {
 	Inode string
 }
 
+// imageRecords enumerates and validates the inode records produced by debugfs.
 func imageRecords(ctx context.Context, debugfs, image string) ([]imageRecord, error) {
 	queue := []string{"/"}
 	seen := map[string]bool{}
@@ -292,10 +297,12 @@ func imageRecords(ctx context.Context, debugfs, image string) ([]imageRecord, er
 			return nil, errors.New("image directory inventory incomplete")
 		}
 	}
+	// Order the recorded image entries by path.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, nil
 }
 
+// removeImagePython removes selected Python artifacts and verifies the remaining image contents.
 func removeImagePython(ctx context.Context, debugfs, image string) (map[string]any, error) {
 	before, err := imageInventory(ctx, debugfs, image)
 	if err != nil {
@@ -308,6 +315,7 @@ func removeImagePython(ctx context.Context, debugfs, image string) (map[string]a
 			selected = append(selected, entry)
 		}
 	}
+	// Remove nested entries before their containing directories.
 	sort.Slice(selected, func(i, j int) bool {
 		a, b := strings.Count(selected[i].Path, "/"), strings.Count(selected[j].Path, "/")
 		if a != b {

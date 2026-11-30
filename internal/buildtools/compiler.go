@@ -1,26 +1,34 @@
+// Dependency selection for the pinned guest compiler packages.
 package buildtools
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
+// dependencyName extracts the package or capability preceding a version constraint.
 func dependencyName(value string) string {
-	parts := strings.FieldsFunc(value, func(c rune) bool { return c == '=' || c == '<' || c == '>' || c == '~' })
+	parts := strings.FieldsFunc(value, func(c rune) bool {
+		// Separate the dependency name from the version constraint.
+		return c == '=' || c == '<' || c == '>' || c == '~'
+	})
 	if len(parts) == 0 {
 		return ""
 	}
 	return strings.TrimSpace(parts[0])
 }
 
+// compilerSubset selects the pinned C compiler and musl development dependencies.
 func compilerSubset(ctx context.Context, directory string, rows []any) ([]string, map[string]any, error) {
 	return packageSubset(ctx, directory, rows, []string{"gcc", "musl-dev"})
 }
 
+// packageSubset resolves the transitive package and capability dependencies from pinned APK metadata.
 func packageSubset(ctx context.Context, directory string, rows []any, roots []string) ([]string, map[string]any, error) {
 	type metadata struct {
 		archive, version, controlSHA string
@@ -71,11 +79,7 @@ func packageSubset(ctx context.Context, directory string, rows []any, roots []st
 			if key == "" {
 				return nil, nil, errors.New("empty compiler provider")
 			}
-			found := false
-			for _, existing := range providers[key] {
-				found = found || existing == name
-			}
-			if !found {
+			if !slices.Contains(providers[key], name) {
 				providers[key] = append(providers[key], name)
 			}
 		}
@@ -105,11 +109,7 @@ func packageSubset(ctx context.Context, directory string, rows []any, roots []st
 		selected[name] = true
 		queue = append(queue, all[name].depends...)
 	}
-	names := make([]string, 0, len(selected))
-	for name := range selected {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(selected))
 	archives := []string{}
 	proof := map[string]any{}
 	for _, name := range names {
@@ -120,6 +120,7 @@ func packageSubset(ctx context.Context, directory string, rows []any, roots []st
 	return archives, map[string]any{"roots": roots, "packages": proof, "selected_count": len(names), "unselected_count": len(rows) - len(names), "python_dependency": false, "signature_verification": "required_by_guest_apk_add_no_network"}, nil
 }
 
+// diagnosticCompilerSubset includes the dependencies needed to build the libxml2 diagnostics.
 func diagnosticCompilerSubset(ctx context.Context, directory string, rows []any) ([]string, map[string]any, error) {
 	return packageSubset(ctx, directory, rows, []string{"gcc", "musl-dev", "libxml2-dev"})
 }

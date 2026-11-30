@@ -639,7 +639,7 @@ func isFixture(name string) bool {
 		return true
 	}
 	switch name {
-	case "transfer", "format-contract", "av-observation", "av-limits", "av-hard", "av-io", "av-remaining", "av-internal", "av-pe-import", "av-regex", "av-icons", "av-parser-routes", "av-codec-bounds", "av-lzma-wrappers", "av-decoder-wrappers", "av-deflate64-wrapper", "av-tar-scope", "av-text-parsers", "freshclam-adapter", "input-hash-mismatch", "workspace-inodes", "workspace-boundary", "workspace-sync-failure", "workspace-monitor-stop", "workspace-monitor-failure", "workspace-reuse", "workspace-block-io":
+	case "transfer", "format-contract", "av-observation", "av-limits", "av-hard", "av-io", "av-remaining", "av-internal", "freshclam-adapter", "input-hash-mismatch", "workspace-inodes", "workspace-boundary", "workspace-sync-failure", "workspace-monitor-stop", "workspace-monitor-failure", "workspace-reuse", "workspace-block-io":
 		return true
 	}
 	return false

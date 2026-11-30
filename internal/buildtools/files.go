@@ -1,3 +1,4 @@
+// Build-file hashing, path checks and durable writes.
 package buildtools
 
 import (
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// SHA returns the lowercase hexadecimal SHA-256 digest of a file.
 func SHA(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -28,11 +30,13 @@ func SHA(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// digest returns the lowercase hexadecimal SHA-256 digest of bytes.
 func digest(body []byte) string {
 	value := sha256.Sum256(body)
 	return hex.EncodeToString(value[:])
 }
 
+// validSHA requires a canonical lowercase SHA-256 string.
 func validSHA(value string) bool {
 	if len(value) != 64 {
 		return false
@@ -45,11 +49,13 @@ func validSHA(value string) bool {
 	return true
 }
 
+// jsonBytes encodes indented JSON with a final newline.
 func jsonBytes(value any) ([]byte, error) {
 	body, err := json.MarshalIndent(value, "", "  ")
 	return append(body, '\n'), err
 }
 
+// readJSON reads one JSON value and rejects a trailing value.
 func readJSON(path string, value any) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -66,6 +72,7 @@ func readJSON(path string, value any) error {
 	return nil
 }
 
+// privateFile requires a regular file owned by the current user with private permissions.
 func privateFile(path string) error {
 	var st unix.Stat_t
 	if unix.Lstat(path, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != uint32(os.Getuid()) || st.Mode&07777 != 0600 {
@@ -74,6 +81,7 @@ func privateFile(path string) error {
 	return nil
 }
 
+// checked resolves an input path and rejects paths outside the allowed base.
 func checked(base, name string) (string, error) {
 	if filepath.IsAbs(name) || name == "" {
 		return "", errors.New("relative path required")
@@ -97,6 +105,7 @@ func checked(base, name string) (string, error) {
 	return path, nil
 }
 
+// syncDirectory opens the directory at path and flushes its changes.
 func syncDirectory(path string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -106,6 +115,7 @@ func syncDirectory(path string) error {
 	return file.Sync()
 }
 
+// atomicFile writes and syncs a temporary file before replacing the destination.
 func atomicFile(path string, body []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -135,6 +145,7 @@ func atomicFile(path string, body []byte, mode os.FileMode) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
+// saveNewJSON records JSON at a new path and syncs the file and parent directory.
 func saveNewJSON(path string, value any) error {
 	body, err := jsonBytes(value)
 	if err != nil {
@@ -158,6 +169,7 @@ func saveNewJSON(path string, value any) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
+// canonical resolves an absolute path or the resolved parent of a missing final component.
 func canonical(path string) (string, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -176,6 +188,7 @@ func canonical(path string) (string, error) {
 	return resolved, nil
 }
 
+// permissionBits converts Go file modes to their Unix permission bits.
 func permissionBits(mode os.FileMode) uint32 {
 	bits := uint32(mode.Perm())
 	if mode&os.ModeSetuid != 0 {
@@ -190,6 +203,7 @@ func permissionBits(mode os.FileMode) uint32 {
 	return bits
 }
 
+// fileMode converts Unix permission bits to Go file modes.
 func fileMode(bits uint32) os.FileMode {
 	mode := os.FileMode(bits & 0777)
 	if bits&04000 != 0 {

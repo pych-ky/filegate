@@ -1,3 +1,4 @@
+// Update protocol, clock and persisted state types.
 package update
 
 import (
@@ -20,6 +21,7 @@ const (
 
 type Error string
 
+// Error returns the stable reason code for update errors.
 func (e Error) Error() string { return string(e) }
 
 const (
@@ -43,6 +45,7 @@ type Clock struct {
 	ContinuousNS uint64 `json:"continuous_ns"`
 }
 
+// Valid checks whether the clock reading has valid boot and time values.
 func (c Clock) Valid() bool { return bootPattern.MatchString(c.Boot) && c.UTC > 0 && c.UTC <= MaxUTC }
 
 type Snapshot struct {
@@ -110,6 +113,7 @@ type RestoreRequest struct {
 	Snapshot       Snapshot `json:"control_snapshot"`
 }
 
+// newUUID creates the UUID for a new update control state.
 func newUUID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -121,4 +125,5 @@ func newUUID() (string, error) {
 	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
 }
 
+// encoded encodes a typed update record using its persisted JSON representation.
 func encoded(v any) []byte { b, _ := json.Marshal(v); return b }

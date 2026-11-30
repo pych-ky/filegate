@@ -1,3 +1,4 @@
+// Private runtime files and fixture manifest validation.
 package update
 
 import (
@@ -28,6 +29,7 @@ type RuntimeManifest struct {
 	SHA256        map[string]string `json:"sha256"`
 }
 
+// runtimeJSON decodes bounded runtime JSON with duplicate-key and unknown-field checks.
 func runtimeJSON(data []byte, target any) error {
 	if _, err := decode(data, 4<<20); err != nil {
 		return Invalid
@@ -40,6 +42,7 @@ func runtimeJSON(data []byte, target any) error {
 	return nil
 }
 
+// runtimeRead reads a bounded private file and rejects changes during the read.
 func runtimeRead(path string, maximum int64) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -58,6 +61,7 @@ func runtimeRead(path string, maximum int64) ([]byte, error) {
 	return data, nil
 }
 
+// runtimeSyncDirectory flushes completed runtime directory changes.
 func runtimeSyncDirectory(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -67,6 +71,7 @@ func runtimeSyncDirectory(path string) error {
 	return f.Sync()
 }
 
+// runtimeWrite writes a new runtime record and syncs the file and its parent directory.
 func runtimeWrite(path string, value any) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -86,6 +91,7 @@ func runtimeWrite(path string, value any) error {
 	return runtimeSyncDirectory(filepath.Dir(path))
 }
 
+// runtimeFileSHA returns the SHA-256 digest of a runtime file.
 func runtimeFileSHA(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -99,6 +105,7 @@ func runtimeFileSHA(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ReadRuntimeManifest validates the fixture runtime registration and its pinned files.
 func ReadRuntimeManifest(path string) (RuntimeManifest, error) {
 	var m RuntimeManifest
 	body, err := runtimeRead(path, 1<<20)

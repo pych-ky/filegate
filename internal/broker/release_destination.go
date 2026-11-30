@@ -1,3 +1,4 @@
+// Release destination registration and path identity checks.
 package broker
 
 import (
@@ -16,6 +17,7 @@ import (
 
 const releaseStagingName = ".filegate-staging"
 
+// configureReleaseDestinations registers configured release destinations for the broker.
 func (b *Broker) configureReleaseDestinations() error {
 	configured := b.config.ReleaseDestinations
 	if len(configured) == 0 {
@@ -48,6 +50,7 @@ func (b *Broker) configureReleaseDestinations() error {
 	return nil
 }
 
+// readReleaseDestination loads one stored destination registration.
 func (b *Broker) readReleaseDestination(ctx context.Context, id string) (releaseDestinationRecord, error) {
 	var d releaseDestinationRecord
 	var data []byte
@@ -61,6 +64,7 @@ func (b *Broker) readReleaseDestination(ctx context.Context, id string) (release
 	return d, nil
 }
 
+// ReleaseDestinations lists the current destination registrations.
 func (b *Broker) ReleaseDestinations(ctx context.Context) ([]ReleaseDestination, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -87,6 +91,7 @@ func (b *Broker) ReleaseDestinations(ctx context.Context) ([]ReleaseDestination,
 	return result, nil
 }
 
+// DisableReleaseDestination disables a destination while retaining its recorded identity.
 func (b *Broker) DisableReleaseDestination(ctx context.Context, id string) (ReleaseDestination, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -265,6 +270,7 @@ func openReleaseDirectory(path string) (*os.File, error) {
 	return f, nil
 }
 
+// releaseDirectoryIdentity derives the persistent identity from an opened directory.
 func releaseDirectoryIdentity(f *os.File) (releaseIdentity, error) {
 	var st unix.Stat_t
 	if unix.Fstat(int(f.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -273,6 +279,7 @@ func releaseDirectoryIdentity(f *os.File) (releaseIdentity, error) {
 	return releaseStatIdentity(st), nil
 }
 
+// openReleaseDirectories opens and checks the destination and staging directories.
 func openReleaseDirectories(d releaseDestinationRecord) (*os.File, *os.File, error) {
 	root, err := openReleaseDirectory(d.Path)
 	if err != nil {
@@ -298,29 +305,13 @@ func openReleaseDirectories(d releaseDestinationRecord) (*os.File, *os.File, err
 	return root, staging, nil
 }
 
+// releaseIDs lists eligible release identifiers in lexical order.
 func (b *Broker) releaseIDs(ctx context.Context, includeTerminal bool) ([]string, error) {
 	query := "SELECT id FROM releases"
 	if !includeTerminal {
 		query += " WHERE finalized_at=0"
 	}
-	rows, err := b.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, storageError()
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) != nil {
-			rows.Close()
-			return nil, storageError()
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, storageError()
-	}
+	ids, err := b.queryIDs(ctx, query)
 	sort.Strings(ids)
-	return ids, nil
+	return ids, err
 }

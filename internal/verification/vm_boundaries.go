@@ -1,3 +1,4 @@
+// Prepare and observe isolated VM verification boundaries.
 package verification
 
 import (
@@ -11,6 +12,7 @@ import (
 
 type vmWindow struct{ file, marker, insert string }
 
+// vmCheckpointSource builds source for the fixture checkpoint observer.
 func vmCheckpointSource(mode, marker string) string {
 	return `
 func verificationCheckpoint(phase,out,run string,extra Object) {
@@ -49,6 +51,8 @@ func verificationPreviousBoot(out string) {
 }
 `
 }
+
+// vmRuntimeWindow selects the recorded runtime window for a fixture case.
 func vmRuntimeWindow(mode string) vmWindow {
 	switch mode {
 	case "after-start", "after-start-live":
@@ -80,7 +84,7 @@ func vmRuntimeWindow(mode string) vmWindow {
 	case "bootstrap-owner-after":
 		return vmWindow{"process.go", "\tfailure := any(nil)", "if filepath.Base(ownershipPath)==\"native-bootstrap-owner.json\" {gate,e:=NativeIdentity(cmd.Process.Pid);if e!=nil{return nil,e};verificationCheckpoint(\"bootstrap-owner-after\",filepath.Dir(ownershipPath),\"\",Object{\"gate_identity\":gate})}"}
 	case "bootstrap-complete":
-		return vmWindow{"control.go", "\treturn result, e\n}\nfunc (c *Control) AuthorizeStart(", "if e==nil {verificationCheckpoint(\"bootstrap-complete\",c.Out,\"\",nil)}"}
+		return vmWindow{"control.go", "\treturn result, e\n}", "if e==nil {verificationCheckpoint(\"bootstrap-complete\",c.Out,\"\",nil)}"}
 	case "native-start", "pre-guardian-death":
 		return vmWindow{"control.go", "\tc.StartRecorded = true", "verificationCheckpoint(" + string(Encoded(mode)) + ",c.Out,\"\",Object{\"watchdog\":id})"}
 	case "monitor-ready", "watchdog-death":
@@ -96,12 +100,16 @@ func vmRuntimeWindow(mode string) vmWindow {
 	}
 	panic(Failure{"unknown_runtime_fixture_window:" + mode})
 }
+
+// vmReplaceFirst replaces a fixture source marker that occurs exactly once.
 func vmReplaceFirst(body, marker, replacement string) string {
 	if strings.Count(body, marker) != 1 {
 		panic(Failure{"fixture_marker_not_unique:" + marker})
 	}
 	return strings.Replace(body, marker, replacement, 1)
 }
+
+// vmFixtureWorkspace prepares the isolated runtime workspace for the selected case.
 func vmFixtureWorkspace(h *Harness, mode, marker string) string {
 	base := h.Workspace
 	target := filepath.Join(h.Out, "runtime-"+mode)
@@ -182,6 +190,8 @@ func vmFixtureWorkspace(h *Harness, mode, marker string) string {
 	h.Record["runtime_fixture_"+mode] = Object{"workspace": target, "builds": builds, "vm_build_sha256": FileDigest(filepath.Join(target, "experiments/vm/evidence/build.json")), "guard_changes": "checkpoint insertion only; native binary/boot/base/definitions unchanged"}
 	return target
 }
+
+// vmBrokerCrashOverlay builds the isolated broker for a crash recovery case.
 func vmBrokerCrashOverlay(h *Harness, name, marker string) string {
 	path := filepath.Join(h.Root, "internal/broker/runtime.go")
 	source := string(Read(path))
@@ -190,6 +200,8 @@ func vmBrokerCrashOverlay(h *Harness, name, marker string) string {
 	BuildOverlay(h, "crash-"+name, binary, map[string]string{path: ReplaceOnce(source, "\terr = cmd.Start()", replacement)})
 	return binary
 }
+
+// vmWaitBrokerCrash waits for the tested broker to exit.
 func vmWaitBrokerCrash(h *Harness, name string) {
 	end := time.Now().Add(75 * time.Second)
 	for time.Now().Before(end) {
@@ -202,6 +214,8 @@ func vmWaitBrokerCrash(h *Harness, name string) {
 	}
 	h.Check(name+"_broker_crash_timeout", false)
 }
+
+// vmStartupState captures the VM state observed after startup.
 func vmStartupState(s *vmSuite, name string) (Object, string) {
 	h := s.h
 	rows := vmRows(h, "SELECT data FROM jobs")
@@ -213,6 +227,8 @@ func vmStartupState(s *vmSuite, name string) (Object, string) {
 	WriteJSON(filepath.Join(h.Out, name+".json"), state)
 	return state, directory
 }
+
+// vmWaitIdentityExit waits for the observed fixture process identity to exit.
 func vmWaitIdentityExit(h *Harness, name string, id Object, timeout time.Duration) {
 	if id == nil {
 		return

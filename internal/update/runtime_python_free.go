@@ -1,3 +1,4 @@
+// Inventory checks for the Python-free update runtime.
 package update
 
 type runtimePythonInventory struct {
@@ -8,6 +9,7 @@ type runtimePythonInventory struct {
 	InventorySHA256      string   `json:"inventory_sha256"`
 }
 
+// valid requires a complete inventory with no Python runtime artifacts.
 func (r *runtimePythonInventory) valid() bool {
 	return r != nil && r.Method == "bounded_recursive_debugfs_inode_inventory" && r.RemainingPythonPaths != nil && len(r.RemainingPythonPaths) == 0 &&
 		r.InspectedInodes > 0 && r.InspectedInodes <= 100000 && len(r.RemovedPaths) <= 100000 && digestPattern.MatchString(r.InventorySHA256)
@@ -22,6 +24,7 @@ type runtimeInitramfsInspection struct {
 	PythonRuntimeAbsent      bool `json:"python_runtime_absent"`
 }
 
+// valid checks the boot archive inventory and absence of Python artifacts.
 func (r *runtimeInitramfsInspection) valid() bool {
 	return r != nil && r.Entries > 0 && r.Entries <= 100000 && r.AllUIDGIDZero && r.AllLinksOne && r.RequiredBootFilesPresent && r.GzipCRCReadToEnd && r.PythonRuntimeAbsent
 }

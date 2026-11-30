@@ -1,3 +1,4 @@
+// Durable file synchronization on macOS.
 package broker
 
 import (
@@ -5,6 +6,7 @@ import (
 	"os"
 )
 
+// syncFile flushes a file using the platform's full synchronization operation.
 func syncFile(f *os.File) error {
 	if err := f.Sync(); err != nil {
 		return err

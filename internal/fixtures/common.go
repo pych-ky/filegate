@@ -1,3 +1,4 @@
+// Shared file and command operations for fixture runs.
 package fixtures
 
 import (
@@ -20,11 +21,13 @@ import (
 
 var invalid = errors.New("FIXTURE_VALIDATION_FAILED")
 
+// digest computes the digest of fixture bytes.
 func digest(body []byte) string {
 	value := sha256.Sum256(body)
 	return hex.EncodeToString(value[:])
 }
 
+// fileDigest reads and hashes a fixture file.
 func fileDigest(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -38,6 +41,7 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// decode decodes a fixture document.
 func decode(body []byte, value any) error {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()
@@ -47,6 +51,7 @@ func decode(body []byte, value any) error {
 	return nil
 }
 
+// write writes a fixture output.
 func write(path string, value any) error {
 	body, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -75,6 +80,7 @@ func write(path string, value any) error {
 	return directory.Sync()
 }
 
+// guest checks the guest environment used by fixtures.
 func guest() bool {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" || os.Geteuid() != 65534 || os.Getegid() != 65534 {
 		return false
@@ -100,6 +106,7 @@ type boundedOutput struct {
 	buffer bytes.Buffer
 }
 
+// Write captures fixture command output within its limit.
 func (w *boundedOutput) Write(body []byte) (int, error) {
 	w.budget.mu.Lock()
 	defer w.budget.mu.Unlock()
@@ -112,6 +119,7 @@ func (w *boundedOutput) Write(body []byte) (int, error) {
 	return w.buffer.Write(body)
 }
 
+// command runs a fixture command with bounded output.
 func command(arguments []string, input []byte, limit int, environment []string) ([]byte, []byte, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

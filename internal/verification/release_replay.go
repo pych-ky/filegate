@@ -1,3 +1,4 @@
+// Verify repeated release requests using the reviewed plan.
 package verification
 
 import (
@@ -97,6 +98,7 @@ func releaseReplayRequest(socket, jobID, destination, key string) (r releaseRepl
 	return
 }
 
+// releaseReplayDirectory records the files and digests in a release directory.
 func releaseReplayDirectory(h *Harness, label, path string) Object {
 	entries := releaseBoundaryEntries(path)
 	files := Object{}
@@ -111,6 +113,7 @@ func releaseReplayDirectory(h *Harness, label, path string) Object {
 	return Object{"label": label, "identity": releaseBoundaryIdentity(path), "entries": entries, "files": files}
 }
 
+// runReleaseReplay verifies repeated requests preserve the expected release state.
 func runReleaseReplay(h *Harness) {
 	Must(os.Unsetenv(releaseBoundaryMarker))
 	h.Record["kind"] = "filegate-release-replay"
@@ -119,15 +122,8 @@ func runReleaseReplay(h *Harness) {
 	h.Record["formal_state_used"] = false
 	boundary, receipt := releaseBoundaryPlanChecks(h)
 	h.Check("replay_plan_supplied", h.Inputs != "")
-	body := deliveryRead(h.Inputs, 65536)
 	var plan releaseReplayPlan
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	Must(decoder.Decode(&plan))
-	if decoder.Decode(new(any)) != io.EOF {
-		panic(Failure{"RELEASE_REPLAY_PLAN_TRAILING_DATA"})
-	}
-	h.Record["replay_plan_sha256"] = Digest(body)
+	h.Record["replay_plan_sha256"] = readVerificationPlan(h.Inputs, &plan, "RELEASE_REPLAY_PLAN_TRAILING_DATA")
 	identifier := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	state := filepath.Dir(boundary.DataDirectory)
 	destinations := []releaseReplayDestination{plan.ConcurrentDestination, plan.ConflictDestination}
@@ -149,6 +145,7 @@ func runReleaseReplay(h *Harness) {
 	Must(err)
 	h.StopTimeout = releaseBoundaryStopTimeout
 	pid := 0
+	// Capture retained state when a replay check fails.
 	defer func() {
 		if failure := recover(); failure != nil {
 			h.Record["failure_state"] = releaseBoundaryFailureState(h, releaseBoundaryPlan{DataDirectory: boundary.DataDirectory}, runtime.State, pid)
@@ -160,19 +157,13 @@ func runReleaseReplay(h *Harness) {
 	deliveryPrivate(h, "dedicated_input_root", boundary.InputRoot)
 	h.Data, h.InputDirectory = boundary.DataDirectory, boundary.InputRoot
 	h.Socket = filepath.Join(h.Data, "filegate.sock")
-	roots := h.Query("SELECT CAST(value AS TEXT) FROM config WHERE name='input_roots'")
-	recorded := ""
-	if len(roots) == 1 {
-		recorded, _ = roots[0][0].(string)
-	}
-	h.Check("recorded_input_roots", recorded != "" && Equal(Decode([]byte(recorded)), Object{"alias": boundary.InputRoot, "fixture": boundary.InputRoot}))
+	checkReleaseInputRoots(h, boundary.InputRoot)
 	control := Map(SnapshotUpdate(filepath.Join(h.Data, "state.sqlite"), true, false), "control")
 	h.Check("no_active_update", Str(control, "active_update_id") == "")
 	definition := deliveryAdoption(h, control, Decode(deliveryRead(boundary.Registration.Path, 1<<20)))
 	now, err := updatecontrol.ReadClock()
 	Must(err)
-	confirmed := Map(definition, "confirmed")
-	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == plan.DefinitionUpdateID && Int(definition, "generation") == plan.DefinitionGeneration && now.Boot == Str(confirmed, "boot") && now.UTC >= Int(confirmed, "utc") && now.UTC-Int(confirmed, "utc") <= 85800 && now.ContinuousNS >= uint64(Int(confirmed, "continuous_ns")) && now.ContinuousNS-uint64(Int(confirmed, "continuous_ns")) <= 85800000000000)
+	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == plan.DefinitionUpdateID && Int(definition, "generation") == plan.DefinitionGeneration && deliveryDefinitionFresh(definition, now))
 	for _, d := range destinations {
 		if !Exists(d.Path) {
 			Must(os.Mkdir(d.Path, 0700))
@@ -204,6 +195,7 @@ func runReleaseReplay(h *Harness) {
 	var wg sync.WaitGroup
 	for i := range results {
 		wg.Add(1)
+		// Issue a concurrent release request and store its reply.
 		go func(i int) {
 			defer wg.Done()
 			<-start

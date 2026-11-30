@@ -1,3 +1,4 @@
+// Recovery and replacement of the registered runtime while the service is stopped.
 package update
 
 import (
@@ -31,6 +32,7 @@ type runtimeTransition struct {
 	Control  []byte `json:"control"`
 }
 
+// readTransition loads the persisted record of a runtime registration replacement.
 func readTransition(path string) (runtimeTransition, error) {
 	var t runtimeTransition
 	body, err := replacementRead(path, 3<<20)
@@ -67,6 +69,7 @@ func CheckRuntimeTransition(directory string) error {
 	return nil
 }
 
+// replacementRead reads a bounded replacement input with the specified size and ownership checks.
 func replacementRead(path string, limit int64) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -86,10 +89,12 @@ func replacementRead(path string, limit int64) ([]byte, error) {
 	return body, nil
 }
 
+// replacementFile checks a filesystem object needed for a runtime replacement.
 func replacementFile(s unix.Stat_t) bool {
 	return s.Mode&unix.S_IFMT == unix.S_IFREG && s.Uid == uint32(os.Getuid()) && s.Mode&0777 == 0600 && s.Nlink == 1
 }
 
+// replacementDirectory checks that a runtime replacement directory meets the ownership requirements.
 func replacementDirectory(path string) (*os.File, error) {
 	canonical, err := filepath.EvalSymlinks(path)
 	if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path || canonical != path {
@@ -108,6 +113,7 @@ func replacementDirectory(path string) (*os.File, error) {
 	return f, nil
 }
 
+// replacementLocked verifies the replacement request and applies the persisted registration transition.
 func replacementLocked(directory, lock *os.File) error {
 	var held, named unix.Stat_t
 	if unix.Fstat(int(directory.Fd()), &held) != nil || unix.Lstat(directory.Name(), &named) != nil ||
@@ -163,6 +169,7 @@ func replacementWrite(directory *os.File, name string, body []byte) error {
 	return directory.Sync()
 }
 
+// replacementState checks the state and saved registration before replacing the runtime.
 func replacementState(directory, library string) ([]byte, error) {
 	path := filepath.Join(directory, "state.sqlite")
 	var databaseIdentity runtimePinIdentity
@@ -295,6 +302,7 @@ func quiescentState(tx *sql.Tx, c Control) error {
 	return nil
 }
 
+// ReplaceRuntime replaces the runtime registration and preserves the current update state.
 func ReplaceRuntime(directory, candidate, expected string) (RuntimeReplacement, error) {
 	var empty RuntimeReplacement
 	if !digestPattern.MatchString(expected) || !filepath.IsAbs(candidate) || filepath.Clean(candidate) != candidate {

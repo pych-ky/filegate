@@ -1,3 +1,4 @@
+// Retention scheduling and database admission for maintenance.
 package broker
 
 import (
@@ -10,6 +11,7 @@ import (
 	"time"
 )
 
+// pruneAllowedLocked checks whether the broker is ready to run retention.
 func (b *Broker) pruneAllowedLocked(scheduled bool) error {
 	if b.closed {
 		return failure("SERVICE_STOPPING", 503)
@@ -23,6 +25,7 @@ func (b *Broker) pruneAllowedLocked(scheduled bool) error {
 	return nil
 }
 
+// retentionLoop runs due retention work at bounded intervals.
 func (b *Broker) retentionLoop() {
 	defer close(b.retentionDone)
 	timer := time.NewTimer(time.Minute)
@@ -77,6 +80,7 @@ var (
 	errMaintenanceTransient = &Error{Code: "MAINTENANCE_DEFERRED", Status: 507}
 )
 
+// maintenanceDeferred identifies storage pressure that defers optional maintenance.
 func maintenanceDeferred(err error) bool {
 	return errors.Is(err, errMaintenanceBudget) || errors.Is(err, errMaintenanceTransient)
 }
@@ -184,6 +188,7 @@ func (b *Broker) idleCheckpoint() error {
 		restoreErr = conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout)
 	}
 	if restoreErr != nil || timeout != 5000 {
+		// Discard the connection when its normal timeout could not be restored.
 		conn.Raw(func(any) error { return driver.ErrBadConn })
 		return storageError()
 	}

@@ -1,3 +1,4 @@
+// File and directory reclamation after a monitored VM run.
 package hostvm
 
 import (
@@ -15,6 +16,7 @@ type fileRule struct {
 	maximum int64
 }
 
+// runRules builds size and type rules for a run's files.
 func runRules(names []string, normal bool) (map[string]fileRule, error) {
 	rules := map[string]fileRule{}
 	for _, name := range []string{"prepared.json", "product-request.json", "product-accepted.json", "product-accepted.json.pending"} {
@@ -63,6 +65,8 @@ func runRules(names []string, normal bool) (map[string]fileRule, error) {
 	}
 	return selected, nil
 }
+
+// controlRules lists the allowed entries in the native control directory.
 func controlRules() map[string]fileRule {
 	rules := map[string]fileRule{"watch.sock": {socket: true}}
 	for _, name := range []string{"config.json", "watchdog.plist", "events.jsonl", "guardian-result.json"} {
@@ -70,6 +74,8 @@ func controlRules() map[string]fileRule {
 	}
 	return rules
 }
+
+// StopProof reads or establishes the stop evidence for this request.
 func (r *Runtime) StopProof(out string, req, native Object, profile Profile) (Object, error) {
 	path := filepath.Join(out, "stop-proof.json")
 	var existing Object
@@ -99,7 +105,7 @@ func (r *Runtime) StopProof(out string, req, native Object, profile Profile) (Ob
 		}
 	}
 	kind := ""
-	checks := Object{}
+	var checks Object
 	evidenceName := ""
 	switch Str(native, "kind") {
 	case "native_previous_boot":
@@ -183,7 +189,7 @@ func (r *Runtime) StopProof(out string, req, native Object, profile Profile) (Ob
 					return nil, e
 				}
 			} else {
-				if _, e = CheckedArguments(args); e != nil {
+				if _, e = checkedArguments(args, true); e != nil {
 					return nil, e
 				}
 			}
@@ -208,9 +214,13 @@ func (r *Runtime) StopProof(out string, req, native Object, profile Profile) (Ob
 	_, e = WriteOnce(path, proof)
 	return proof, e
 }
+
+// directoryScope checks the directory against the recorded cleanup scope.
 func directoryScope(path, prefix string) bool {
 	return filepath.Dir(path) == "/private/tmp" && (prefix == "filegate-vm-" && runPattern.MatchString(path) || prefix == "fgw-" && controlPattern.MatchString(path))
 }
+
+// openDirectory opens the directory and records its identity.
 func openDirectory(path string) (*os.File, unix.Stat_t, error) {
 	fd, e := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if e != nil {
@@ -224,9 +234,13 @@ func openDirectory(path string) (*os.File, unix.Stat_t, error) {
 	}
 	return f, s, nil
 }
+
+// fileRecord describes a directory entry for later identity checks.
 func fileRecord(name string, s unix.Stat_t) Object {
 	return Object{"name": name, "device": uint64(s.Dev), "inode": s.Ino, "size": s.Size, "mtime_ns": s.Mtim.Sec*1e9 + s.Mtim.Nsec, "mode": s.Mode}
 }
+
+// snapshotDirectory records the permitted contents of a directory before cleanup.
 func snapshotDirectory(path string, identity Object, rules map[string]fileRule, prefix string) (Object, error) {
 	actual, e := filepath.EvalSymlinks(path)
 	if !directoryScope(path, prefix) || e != nil || actual != path {
@@ -267,6 +281,8 @@ func snapshotDirectory(path string, identity Object, rules map[string]fileRule, 
 	}
 	return Object{"path": path, "device": uint64(s.Dev), "inode": s.Ino, "files": records}, nil
 }
+
+// cleanupDirectories collects the directories covered by this cleanup.
 func cleanupDirectories(intent Object) ([]Object, error) {
 	rows, ok := intent["directories"].([]any)
 	if !ok {
@@ -294,6 +310,8 @@ func cleanupDirectories(intent Object) ([]Object, error) {
 	}
 	return records, nil
 }
+
+// reclaimDirectories reclaims the directories matching the recorded snapshot.
 func reclaimDirectories(intent Object, runFiles map[string]fileRule) error {
 	records, e := cleanupDirectories(intent)
 	if e != nil {
@@ -320,6 +338,7 @@ func reclaimDirectories(intent Object, runFiles map[string]fileRule) error {
 		if e != nil {
 			return e
 		}
+		// Recheck directory identity before reclaiming its entries.
 		e = func() error {
 			if !SameDirectory(info, record) {
 				return Error("CLEANUP_DIRECTORY_REPLACED")
@@ -389,6 +408,8 @@ func reclaimDirectories(intent Object, runFiles map[string]fileRule) error {
 	}
 	return nil
 }
+
+// cleanupIntent records the resources authorized for reclamation.
 func (r *Runtime) cleanupIntent(out string, req, proof, native Object, rules map[string]fileRule) (Object, error) {
 	stopSHA, e := DigestControl(filepath.Join(out, "stop-proof.json"), ControlLimit)
 	if e != nil {
@@ -477,6 +498,8 @@ func (r *Runtime) cleanupIntent(out string, req, proof, native Object, rules map
 	_, e = WriteOnce(path, v)
 	return v, e
 }
+
+// finishCleanup completes cleanup using the recorded intent.
 func (r *Runtime) finishCleanup(out string, req, proof Object, profile Profile) (Object, error) {
 	intentSHA, e := DigestControl(filepath.Join(out, "cleanup-intent.json"), ControlLimit)
 	if e != nil {
@@ -498,6 +521,8 @@ func (r *Runtime) finishCleanup(out string, req, proof Object, profile Profile) 
 	}
 	return Object{"path": "cleanup-complete.json", "sha256": sha}, nil
 }
+
+// Cleanup reclaims resources for a stopped run.
 func (r *Runtime) Cleanup(out string, req, native Object, profile Profile, runFiles []string) (Object, error) {
 	normal := profile == UpdateProfile && Str(req, "profile") == "filegate-official-update-v1" && req["fixture_only"] == false
 	rules, e := runRules(runFiles, normal)
@@ -530,6 +555,8 @@ func (r *Runtime) Cleanup(out string, req, native Object, profile Profile, runFi
 	}
 	return r.finishCleanup(out, req, proof, profile)
 }
+
+// CleanupUnstartedResources reclaims resources left before the VM started.
 func (r *Runtime) CleanupUnstartedResources(out string, req Object) (Object, error) {
 	resources, e := r.ReadResources(out, req)
 	if e != nil {

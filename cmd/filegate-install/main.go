@@ -1,3 +1,4 @@
+// Local installer command for FileGate.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// main applies private file and core dump policies before running the installer.
 func main() {
 	unix.Umask(0077)
 	var limit unix.Rlimit
@@ -19,11 +21,13 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// fail emits the installation failure response.
 func fail(code string) int {
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": 1, "installed": false, "error": code})
 	return 1
 }
 
+// run validates local installation arguments and reports the result.
 func run(args []string) int {
 	flags := flag.NewFlagSet("filegate-install", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

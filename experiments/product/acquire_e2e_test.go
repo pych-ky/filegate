@@ -1,5 +1,6 @@
 //go:build filegate_e2e
 
+// Verify product acquisition using local synthetic fixtures.
 package acquire
 
 import (
@@ -46,11 +47,13 @@ type requestObservation struct {
 
 type zeroBody struct{}
 
+// Read fills the caller-provided buffer with zero bytes.
 func (zeroBody) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
 }
 
+// observe records the protocol and the expected request header properties.
 func observe(request *http.Request) requestObservation {
 	return requestObservation{request.Proto, request.Header.Get("Accept-Encoding") == "identity",
 		request.Header.Get("Range") == "" && request.Header.Get("Cookie") == "" &&
@@ -66,6 +69,7 @@ type networkFixture struct {
 	deadlines []float64
 }
 
+// lookup records a fixture lookup and returns the next configured result.
 func (f *networkFixture) lookup(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,6 +83,7 @@ func (f *networkFixture) lookup(ctx context.Context, network, host string) ([]ne
 	return f.answers[len(f.hosts)-1], nil
 }
 
+// dial records a connection attempt and opens the local fixture connection.
 func (f *networkFixture) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	f.mu.Lock()
 	f.dials = append(f.dials, address)
@@ -86,6 +91,7 @@ func (f *networkFixture) dial(ctx context.Context, network, address string) (net
 	return (&net.Dialer{}).DialContext(ctx, network, f.address)
 }
 
+// evidence returns a copy of the recorded lookup and connection observations.
 func (f *networkFixture) evidence() map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -93,6 +99,7 @@ func (f *networkFixture) evidence() map[string]any {
 		"dns_deadline_seconds": append([]float64{}, f.deadlines...)}
 }
 
+// addresses parses the configured fixture addresses.
 func addresses(values ...string) []netip.Addr {
 	var result []netip.Addr
 	for _, value := range values {
@@ -101,6 +108,7 @@ func addresses(values ...string) []netip.Addr {
 	return result
 }
 
+// consume reads and closes the acquired body and records its outcome.
 func consume(ctx context.Context, target string, transport *http.Transport) (int64, string) {
 	body, err := open(ctx, target, transport)
 	if err != nil {
@@ -117,6 +125,7 @@ func consume(ctx context.Context, target string, transport *http.Transport) (int
 	return n, "RECEIVED_COMPLETE"
 }
 
+// rawFixture serves a prepared local response and records the incoming request.
 func rawFixture(t *testing.T, config *tls.Config, wire []byte) (string, <-chan requestObservation, func()) {
 	t.Helper()
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", config)
@@ -125,6 +134,7 @@ func rawFixture(t *testing.T, config *tls.Config, wire []byte) (string, <-chan r
 	}
 	observations := make(chan requestObservation, 1)
 	done := make(chan struct{})
+	// Serve the prepared response for the accepted fixture connection.
 	go func() {
 		defer close(done)
 		conn, err := listener.Accept()
@@ -140,9 +150,11 @@ func rawFixture(t *testing.T, config *tls.Config, wire []byte) (string, <-chan r
 		observations <- observe(request)
 		conn.Write(wire)
 	}()
+	// Close the fixture listener and wait for the response worker.
 	return listener.Addr().String(), observations, func() { listener.Close(); <-done }
 }
 
+// writeJSON saves a private, indented JSON verification artifact.
 func writeJSON(t *testing.T, path string, value any) {
 	t.Helper()
 	body, err := json.MarshalIndent(value, "", "  ")
@@ -154,6 +166,7 @@ func writeJSON(t *testing.T, path string, value any) {
 	}
 }
 
+// TestAcquisitionE2E checks product acquisition against saved local fixture expectations.
 func TestAcquisitionE2E(t *testing.T) {
 	if *fixtureRoot == "" || *acquisitionOut == "" {
 		t.Fatal("explicit fixture and output paths are required")
@@ -171,6 +184,7 @@ func TestAcquisitionE2E(t *testing.T) {
 	clientTLS := &tls.Config{RootCAs: roots}
 	template.Close()
 	var results []acquisitionResult
+	// Append a single acquisition result and check its expected outcome.
 	add := func(name, expected, actual string, n int64, condition bool, evidence map[string]any) {
 		passed := expected == actual && condition
 		results = append(results, acquisitionResult{name, passed, expected, actual, n, evidence})
@@ -178,6 +192,7 @@ func TestAcquisitionE2E(t *testing.T) {
 			t.Errorf("%s: expected %s, got %s; checks=%t", name, expected, actual, condition)
 		}
 	}
+	// Write the collected report even if a check fails.
 	defer func() {
 		writeJSON(t, filepath.Join(*acquisitionOut, "results.json"), map[string]any{
 			"schema": 1, "scope": "product acquisition with real verified TLS HTTP/1 and HTTP/2; fixture-only DNS and dial routing",
@@ -244,6 +259,7 @@ func TestAcquisitionE2E(t *testing.T) {
 		}
 		os.WriteFile(filepath.Join(*acquisitionOut, path), raw, 0600)
 		requests := make(chan requestObservation, 1)
+		// Serve the configured HTTP/2 fixture response and record the request.
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			requests <- observe(request)
 			if input.DeclaredContentLength >= 0 {
@@ -283,6 +299,7 @@ func TestAcquisitionE2E(t *testing.T) {
 	}
 	for _, mode := range []string{"valid", "rebinding", "downgrade", "limit", "untrusted_certificate", "wrong_hostname"} {
 		requests := make(chan requestObservation, 8)
+		// Serve a local certificate verification fixture and record the request.
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			requests <- observe(request)
 			if strings.HasPrefix(mode, "untrusted") || mode == "wrong_hostname" || mode != "limit" && request.URL.Path == "/final" {
@@ -339,6 +356,7 @@ func TestAcquisitionE2E(t *testing.T) {
 	}
 	for _, count := range []int64{MaxBytes, MaxBytes + 1} {
 		requests := make(chan requestObservation, 1)
+		// Serve the synthetic download and record the request.
 		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			requests <- observe(request)
 			w.Header().Set("Content-Type", "application/octet-stream")
@@ -365,6 +383,7 @@ func TestAcquisitionE2E(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	lookupStarted, lookupStopped := make(chan struct{}), make(chan struct{})
+	// Record lookup start and wait for the request context to end.
 	cancelLookup := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		close(lookupStarted)
 		<-ctx.Done()
@@ -373,6 +392,7 @@ func TestAcquisitionE2E(t *testing.T) {
 	}
 	cancelNetwork := &networkFixture{}
 	cancelResult := make(chan string, 1)
+	// Run the cancellation check and capture the acquisition outcome.
 	go func() {
 		_, actual := consume(ctx, "https://example.com/fixture", newTransport(cancelLookup, cancelNetwork.dial, clientTLS))
 		cancelResult <- actual
@@ -391,6 +411,7 @@ func TestAcquisitionE2E(t *testing.T) {
 		map[string]any{"lookup_stopped": stopped, "elapsed_seconds": time.Since(cancelStarted).Seconds(), "dial_count": len(cancelNetwork.dials)})
 	started := time.Now()
 	var deadlineSeconds float64
+	// Check that the fixture lookup receives a bounded context.
 	lookup := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		deadline, bounded := ctx.Deadline()
 		if !bounded {
@@ -408,14 +429,17 @@ func TestAcquisitionE2E(t *testing.T) {
 		map[string]any{"deadline_seconds": deadlineSeconds, "elapsed_seconds": elapsed, "dial_count": len(network.dials)})
 }
 
+// TestTotalDeadlineE2E checks the total acquisition time limit.
 func TestTotalDeadlineE2E(t *testing.T) {
 	verifyBodyDeadline(t, false)
 }
 
+// TestIdleBodyDeadlineE2E checks the response body idle time limit.
 func TestIdleBodyDeadlineE2E(t *testing.T) {
 	verifyBodyDeadline(t, true)
 }
 
+// verifyBodyDeadline records when acquisition stops for the selected time limit.
 func verifyBodyDeadline(t *testing.T, idle bool) {
 	if *acquisitionOut == "" {
 		t.Fatal("explicit output path is required")
@@ -426,6 +450,7 @@ func verifyBodyDeadline(t *testing.T, idle bool) {
 	requests := make(chan requestObservation, 1)
 	var sentAt []float64
 	serverStarted := time.Now()
+	// Serve the synthetic response for the selected deadline case.
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests <- observe(request)
 		w.WriteHeader(http.StatusOK)

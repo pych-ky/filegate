@@ -1,3 +1,4 @@
+// Deterministic initramfs archives and their format checks.
 package buildtools
 
 import (
@@ -14,6 +15,7 @@ import (
 	"strings"
 )
 
+// cpioEntry writes a newc header, name and content with four-byte alignment.
 func cpioEntry(writer io.Writer, name string, mode uint32, source io.Reader, size int64, inode int) error {
 	encoded := append([]byte(name), 0)
 	fields := []uint64{uint64(inode), uint64(mode), 0, 0, 1, 0, uint64(size), 0, 0, 0, 0, uint64(len(encoded)), 0}
@@ -40,8 +42,10 @@ func cpioEntry(writer io.Writer, name string, mode uint32, source io.Reader, siz
 	return err
 }
 
+// RootCPIO builds a deterministic newc archive from the guest root directory.
 func RootCPIO(root, output string) error {
 	names := []string{root}
+	// Collect the paths to archive and keep the root as the first entry.
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -129,6 +133,7 @@ func RootCPIO(root, output string) error {
 	return closed
 }
 
+// InspectCPIO validates the archive structure and records the protected initramfs inventory.
 func InspectCPIO(path string) (map[string]any, error) {
 	file, err := os.Open(path)
 	if err != nil {

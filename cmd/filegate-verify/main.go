@@ -1,3 +1,4 @@
+// Entry point for checking FileGate verification records.
 package main
 
 import (
@@ -5,4 +6,5 @@ import (
 	"os"
 )
 
+// main runs the verification command and returns its exit status.
 func main() { os.Exit(verification.VerifyMain(os.Args[1:])) }

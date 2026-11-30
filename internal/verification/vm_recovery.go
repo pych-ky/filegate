@@ -1,3 +1,4 @@
+// Verify VM runtime recovery in isolated cases.
 package verification
 
 import (
@@ -9,16 +10,20 @@ import (
 	"filegate.local/filegate/internal/hostvm"
 )
 
+// vmSignal signals only the verified live fixture process identity.
 func vmSignal(h *Harness, id Object, signal syscall.Signal) {
 	before := hostvm.IdentityReadback(id)
 	h.Check("signal_exact_live_fixture_identity", before["same_identity_live"] == true && Int(before, "actual", "uid") == int64(os.Getuid()))
 	Must(syscall.Kill(int(Int(id, "pid")), signal))
 }
+
+// runVMRecoveryCases verifies the selected VM recovery cases.
 func runVMRecoveryCases(h *Harness) {
 	s := newVMSuite(h)
 	normalWorkspace, normalRunner := h.Workspace, h.Runner
 	h.StartTimeout = 55 * time.Second
 	h.StopTimeout = 30 * time.Second
+	// Restore the normal runtime options and stop the suite.
 	defer func() { h.Workspace = normalWorkspace; h.Runner = normalRunner; s.finish() }()
 	root := vmCorpus(h)
 	text := vmCorpusCases(h, root, "text_cases", []string{"ascii"})[0]

@@ -1,3 +1,4 @@
+// Job, intake and coverage contracts returned by the broker.
 package broker
 
 import "fmt"
@@ -95,6 +96,7 @@ type Job struct {
 	RuntimeCleanupComplete bool                `json:"runtime_cleanup_complete"`
 }
 
+// pendingCoverage constructs coverage for a job before required checks have finished.
 func pendingCoverage() Coverage {
 	return Coverage{ProfileID: "filegate-standard-av-v1-unadopted", AVProcessStatus: "not_started", AVResult: "pending", AVCoverageAssurance: "standard_engine_best_effort", KnownLimitations: []string{"AV_INTERNAL_LIMITS_NOT_FULLY_OBSERVABLE"}}
 }
@@ -129,12 +131,21 @@ type Error struct {
 	ReleaseReceipt *ReleaseReceipt `json:"release_receipt,omitempty"`
 }
 
-func (e *Error) Error() string              { return e.Code }
+// Error returns the stable API error code.
+func (e *Error) Error() string { return e.Code }
+
+// failure constructs a broker error using the given code and HTTP status.
 func failure(code string, status int) error { return &Error{Code: code, Status: status} }
-func storageError() error                   { return failure("STORE_UNAVAILABLE", 503) }
+
+// storageError constructs the broker's generic persistent storage error.
+func storageError() error { return failure("STORE_UNAVAILABLE", 503) }
+
+// Terminal reports whether a job has reached a final processing phase.
 func (j Job) Terminal() bool {
 	return j.Phase == "FINISHED" || j.Phase == "FAILED" || j.Phase == "CANCELLED"
 }
+
+// receiptFor projects a job into its intake receipt.
 func receiptFor(j Job, replayed bool) Receipt {
 	status := 202
 	if replayed && j.IntakeStatus == "COMMITTED" {
@@ -143,4 +154,5 @@ func receiptFor(j Job, replayed bool) Receipt {
 	return Receipt{SchemaVersion: "4", JobID: j.JobID, IntakeStatus: j.IntakeStatus, Replayed: replayed, InputReceipt: j.InputReceipt, Job: j, HTTPStatus: status}
 }
 
+// newID generates an identifier with the given resource prefix.
 func newID(prefix string) string { return fmt.Sprintf("%s_%s", prefix, randomID()) }

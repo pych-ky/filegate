@@ -1,3 +1,4 @@
+// Verify intake recovery with synthetic job state and resource faults.
 package verification
 
 import (
@@ -17,7 +18,10 @@ var intakeB = []byte("FileGate synthetic replacement B must not replace A.\n")
 var intakeCrashes = []string{"before-complete", "after-complete", "after-link", "after-objects-sync", "after-partial-unlink", "before-commit", "after-commit"}
 var intakeCases = append(append([]string{}, intakeCrashes...), "delete-failed", "delete-cancelled", "terminal-complete-proof", "db-complete-failed", "db-job-failed", "admission-pressure")
 
+// init registers the intake recovery suite.
 func init() { Register("intake-recovery", runIntakeRecovery) }
+
+// intakeBuild builds an isolated broker with intake recovery fixtures.
 func intakeBuild(h *Harness) {
 	intake, recovery, filesystem, download := filepath.Join(h.Root, "internal/broker/intake.go"), filepath.Join(h.Root, "internal/broker/recovery.go"), filepath.Join(h.Root, "internal/broker/filesystem.go"), filepath.Join(h.Root, "internal/acquire/url.go")
 	changes := map[string]string{}
@@ -45,14 +49,19 @@ type intakeSuite struct {
 	observations       Object
 }
 
+// mode writes the fixture state for the next intake observation.
 func (s *intakeSuite) mode(value string) {
 	atomicFixture(filepath.Join(s.rootOut, "mode.txt"), []byte(value))
 }
+
+// observe stores a labeled intake observation.
 func (s *intakeSuite) observe(label string, value any) any {
 	s.observations[label] = value
 	WriteJSON(filepath.Join(s.out, "observations.json"), s.observations)
 	return value
 }
+
+// sql runs a statement against the isolated recovery database.
 func (s *intakeSuite) sql(statement string, args ...any) {
 	db, err := sql.Open("sqlite3", filepath.Join(s.h.Data, "state.sqlite"))
 	Must(err)
@@ -60,6 +69,8 @@ func (s *intakeSuite) sql(statement string, args ...any) {
 	_, err = db.Exec(statement, args...)
 	Must(err)
 }
+
+// snapshot records the recovery database and file state.
 func (s *intakeSuite) snapshot(label string) Object {
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(s.h.Data, "state.sqlite")+"?mode=ro")
 	Must(err)
@@ -110,16 +121,24 @@ func (s *intakeSuite) snapshot(label string) Object {
 	s.observe(label, result)
 	return result
 }
+
+// metadata builds intake metadata with the expected fixture digest.
 func (s *intakeSuite) metadata(expected string) Object {
 	if expected == "" {
 		expected = Digest(intakeA)
 	}
 	return Object{"source_kind": "upload", "idempotency_key": s.name, "display_name": "synthetic.txt", "expected_type": "txt", "expected_sha256": expected}
 }
+
+// upload sends a fixture upload and return the response.
 func (s *intakeSuite) upload(metadata Object, body []byte) (int, Object) {
 	return s.h.Request("POST", "/v1/uploads", nil, map[string]string{"Content-Type": "application/octet-stream", "FileGate-Metadata": base64Raw(metadata)}, body)
 }
-func (s *intakeSuite) start() { s.h.Check("gates_closed", GatesClosed(s.h.Start())) }
+
+// start verifies that the test broker reports the current product gates as enabled.
+func (s *intakeSuite) start() { s.h.Check("product_gates_enabled", gatesMatch(s.h.Start(), true)) }
+
+// blocked checks that unfinished recovery blocks intake.
 func (s *intakeSuite) blocked(label string) {
 	before := s.snapshot(label + "_before_url")
 	status, value := s.h.Request("POST", "/v1/jobs/url", Object{"url": "https://example.invalid/synthetic.txt", "expected_type": "txt"}, map[string]string{"Idempotency-Key": s.name + "-new-url"}, nil)
@@ -127,6 +146,8 @@ func (s *intakeSuite) blocked(label string) {
 	s.h.Check(label+"_new_work_refused", status == 503 && ErrorCode(value) == "RECOVERY_REQUIRED")
 	s.h.Check(label+"_no_new_reservation", Equal(s.snapshot(label+"_after_url"), before))
 }
+
+// replay checks the receipt when the same intake key is retried.
 func (s *intakeSuite) replay(metadata, job Object, status int) {
 	label := fmt.Sprint("replay_", status)
 	before := s.snapshot(label + "_before")
@@ -139,6 +160,8 @@ func (s *intakeSuite) replay(metadata, job Object, status int) {
 	s.h.Check("same_key_body_b_not_acquired", actual == status && receipt != nil && Str(receipt, "job_id") == Str(job, "job_id") && Equal(receipt["job"], job) && Equal(receipt["input_receipt"], job["input_receipt"]) && Get(receipt, "current_input_checked") == false && Get(receipt, "body_consumed") == false && (status != 409 || ErrorCode(value) == "INTAKE_TERMINAL_WITHOUT_INPUT"))
 	s.h.Check("replay_preserves_every_durable_row", Equal(s.snapshot(label+"_after"), before))
 }
+
+// settled verifies the job and resources after intake recovery settles.
 func (s *intakeSuite) settled(state Object, committed bool) Object {
 	h := s.h
 	h.Check("single_job_and_key", len(List(state, "jobs")) == 1 && len(List(state, "intakes")) == 1)
@@ -157,6 +180,8 @@ func (s *intakeSuite) settled(state Object, committed bool) Object {
 	}
 	return job
 }
+
+// AwaitExit waits for the test broker and return its exit code.
 func (h *Harness) AwaitExit(timeout time.Duration) int {
 	select {
 	case err := <-h.processDone:
@@ -166,6 +191,8 @@ func (h *Harness) AwaitExit(timeout time.Duration) int {
 		panic(Failure{"service_exit_timeout"})
 	}
 }
+
+// crash verifies intake recovery from a synthetic interruption.
 func (s *intakeSuite) crash() {
 	h := s.h
 	metadata := s.metadata("")
@@ -175,7 +202,12 @@ func (s *intakeSuite) crash() {
 		Must(os.Remove(hit))
 	}
 	s.mode(s.name)
-	func() { defer func() { _ = recover() }(); s.upload(metadata, intakeA) }()
+	// Attempt the upload until the simulated interruption.
+	func() {
+		// Keep a disconnected upload from obscuring the observed broker exit.
+		defer func() { _ = recover() }()
+		s.upload(metadata, intakeA)
+	}()
 	code := h.AwaitExit(10 * time.Second)
 	marker := ""
 	if Exists(hit) {
@@ -239,6 +271,8 @@ func (s *intakeSuite) crash() {
 	}
 	s.replay(metadata, job, status)
 }
+
+// deletion checks that cleanup failures leave intake recovery pending.
 func (s *intakeSuite) deletion() {
 	h := s.h
 	s.mode("delete-fault")
@@ -302,6 +336,8 @@ func (s *intakeSuite) deletion() {
 	h.Check("terminal_job_and_finished_time_never_rewritten", Equal(final["jobs"], first["jobs"]) && publicStatus == 200 && Equal(publicAfter, publicBefore))
 	s.replay(metadata, settled, 409)
 }
+
+// databaseFailure checks recovery when a database transition fails.
 func (s *intakeSuite) databaseFailure() {
 	complete := s.name == "db-complete-failed"
 	statement := "CREATE TRIGGER intake_fixture_failure BEFORE UPDATE ON jobs BEGIN SELECT RAISE(FAIL,'synthetic_job_failure'); END"
@@ -334,6 +370,8 @@ func (s *intakeSuite) databaseFailure() {
 	s.h.Check("missing_completion_proof_recovers_interrupted", Str(settled, "job_id") == Str(job, "job_id") && Str(settled, "phase") == "FAILED" && Equal(settled["reason_codes"], []string{"INTERRUPTED"}))
 	s.replay(metadata, settled, 409)
 }
+
+// admission checks admission recovery after a simulated capacity fault.
 func (s *intakeSuite) admission() {
 	metadata := s.metadata("")
 	s.mode("admission-pressure")
@@ -352,6 +390,8 @@ func (s *intakeSuite) admission() {
 	settled := s.settled(s.snapshot("admitted_after_capacity_recovery"), true)
 	s.replay(metadata, settled, 200)
 }
+
+// runIntakeRecovery runs the selected intake recovery cases in isolated state.
 func runIntakeRecovery(h *Harness) {
 	if h.Binary == "" {
 		h.Binary = filepath.Join(h.Out, "filegate")
@@ -387,7 +427,9 @@ func runIntakeRecovery(h *Harness) {
 		out := filepath.Join(h.Out, name)
 		Must(os.Mkdir(out, 0700))
 		suite := &intakeSuite{sub, name, out, h.Out, Object{}}
+		// Run the selected intake recovery case.
 		func() {
+			// Collect its checks and observations even on failure.
 			defer func() {
 				h.Checks = append(h.Checks, sub.Checks...)
 				record := Object{"name": name, "checks": sub.Checks, "service_output_bytes": len(bytesJoin(sub.Logs))}

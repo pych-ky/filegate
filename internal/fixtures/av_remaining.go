@@ -1,7 +1,9 @@
+// AV follow-up observations and comparisons.
 package fixtures
 
 import (
 	"path/filepath"
+	"slices"
 )
 
 const avRemainingObserverSHA = "4dccbc740691c1517a66eebf30e2d9621b5de2a834c129f03e5d60e4457a27ff"
@@ -13,16 +15,11 @@ var avRemainingDiagnostics = map[string]string{
 	"xml-base64-call": "FILEGATE_REMAINING_XML_BASE64 bytes=", "xml-decoded-marker": "FILEGATE_REMAINING_XML_BASE64 bytes=32 marker=1", "xml-decoded-scan": "HWPML: Decoded binary data to ", "html-control-tail": "longest_A=1012 tail=1", "html-limited-tail": "longest_A=1013 tail=0",
 }
 
+// avSameOrdinary compares ordinary exit, count, and limit fields from two observations.
 func avSameOrdinary(left, right avObservation) bool {
-	if left.ExitCode != right.ExitCode || left.Normal != right.Normal || left.Warnings != right.Warnings || left.Errors != right.Errors || len(left.Limits) != len(right.Limits) {
-		return false
-	}
-	for i, v := range left.Limits {
-		if v != right.Limits[i] {
-			return false
-		}
-	}
-	return true
+	return left.ExitCode == right.ExitCode && left.Normal == right.Normal &&
+		left.Warnings == right.Warnings && left.Errors == right.Errors &&
+		slices.Equal(left.Limits, right.Limits)
 }
 func runAVRemaining(root, binary string) ([]map[string]any, error) {
 	source := "/av/remaining_candidate/boundary_observer.c"

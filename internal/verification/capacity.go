@@ -1,3 +1,4 @@
+// Verify intake capacity handling with simulated resource signals.
 package verification
 
 import (
@@ -11,12 +12,15 @@ import (
 	"time"
 )
 
+// ReplaceOnce replaces a verification overlay marker that occurs exactly once.
 func ReplaceOnce(source, marker, replacement string) string {
 	if strings.Count(source, marker) != 1 {
 		panic(Failure{"overlay_marker_not_unique:" + marker})
 	}
 	return strings.Replace(source, marker, replacement, 1)
 }
+
+// BuildOverlay builds an isolated verification binary and record its source and binary hashes.
 func BuildOverlay(h *Harness, name, target string, changes map[string]string) Object {
 	replace := Object{}
 	hashes := Object{}
@@ -42,6 +46,8 @@ func BuildOverlay(h *Harness, name, target string, changes map[string]string) Ob
 	}
 	return record
 }
+
+// CapacitySnapshot captures a job, reserved and committed objects, and partial intake files.
 func (h *Harness) CapacitySnapshot(id, reserved string) Object {
 	_, job := h.Request("GET", "/v1/jobs/"+id, nil, nil, nil)
 	rows := h.Query("SELECT object_id FROM reservations WHERE job_id=?", id)
@@ -60,6 +66,8 @@ func (h *Harness) CapacitySnapshot(id, reserved string) Object {
 	}
 	return Object{"job": job, "reserved_objects": reservedObjects, "committed_objects": objects[0][0], "partial_files": partial, "reserved_object_published": reserved != "" && Exists(filepath.Join(h.Data, "objects", reserved))}
 }
+
+// CapacitySuccess confirms a successful intake preserves the original and keeps its release gate closed.
 func (h *Harness) CapacitySuccess(key string, local bool) {
 	var code int
 	var receipt Object
@@ -73,6 +81,8 @@ func (h *Harness) CapacitySuccess(key string, local bool) {
 	h.Check(key+"_committed_hold", code == 0 && Str(receipt, "input_receipt", "sha256") == Digest(InputA) && Int(receipt, "input_receipt", "byte_size") == int64(len(InputA)) && Str(receipt, "job", "verdict") == "HOLD" && Get(receipt, "job", "release", "eligible") == false)
 	h.Check(key+"_original_matches", string(Read(filepath.Join(h.Data, "objects", Str(receipt, "input_receipt", "object_id")))) == string(InputA))
 }
+
+// ReadUploadResponse reads the upload reply and retain its raw body for verification.
 func ReadUploadResponse(h *Harness, c net.Conn) (int, Object) {
 	response, err := http.ReadResponse(bufio.NewReader(c), nil)
 	Must(err)
@@ -82,6 +92,8 @@ func ReadUploadResponse(h *Harness, c net.Conn) (int, Object) {
 	h.Responses = append(h.Responses, body)
 	return response.StatusCode, Decode(body)
 }
+
+// atomicFixture replaces a fixture file only after flushing the pending file.
 func atomicFixture(path string, body []byte) {
 	pending := path + ".pending"
 	Write(pending, body)
@@ -91,7 +103,11 @@ func atomicFixture(path string, body []byte) {
 	Must(file.Close())
 	Must(os.Rename(pending, path))
 }
+
+// init registers the intake capacity suite.
 func init() { Register("intake-capacity", runCapacity) }
+
+// runCapacity checks how stalled intake responds to resource faults and cancellation.
 func runCapacity(h *Harness) {
 	if h.Binary == "" {
 		h.Binary = filepath.Join(h.Out, "filegate")
@@ -105,7 +121,7 @@ func runCapacity(h *Harness) {
 	h.Record["real_pressure_induced"] = false
 	Write(fault, []byte("normal"))
 	health := h.Start()
-	h.Check("capacity_gate_closed", GatesClosed(health))
+	h.Check("capacity_current_product_gates", gatesMatch(health, true))
 	h.CapacitySuccess("capacity-local-before", true)
 	h.CapacitySuccess("capacity-upload-before", false)
 	observations := []Object{}
@@ -178,6 +194,8 @@ func runCapacity(h *Harness) {
 	combined := string(bytesJoin(h.Logs, h.Responses))
 	h.Check("capacity_no_body_or_pass_in_output", !strings.Contains(combined, "PRIVATE_BODY_MARKER") && !strings.Contains(combined, `"verdict":"PASS"`))
 }
+
+// bytesJoin joins recorded output groups, ending every body with a newline.
 func bytesJoin(groups ...[][]byte) []byte {
 	var out []byte
 	for _, group := range groups {

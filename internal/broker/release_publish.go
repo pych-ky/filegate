@@ -1,3 +1,4 @@
+// Release preparation and guarded publication of originals.
 package broker
 
 import (
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// prepareReleaseLocked checks the destination binding and prepares one release under the broker lock.
 func (b *Broker) prepareReleaseLocked(ctx context.Context, j Job, destination, keyHash, fingerprint string, authorization releaseBinding) (releaseRecord, error) {
 	var r releaseRecord
 	if err := b.pressureGateLocked(); err != nil {
@@ -82,6 +84,7 @@ func (b *Broker) prepareReleaseLocked(ctx context.Context, j Job, destination, k
 	return r, nil
 }
 
+// initializeReleaseDestination opens or creates the required destination staging directory.
 func (b *Broker) initializeReleaseDestination(ctx context.Context, d *releaseDestinationRecord) error {
 	// The admission check shares the transaction of the destination update and runs before any directory is created.
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -142,6 +145,7 @@ func (b *Broker) initializeReleaseDestination(ctx context.Context, d *releaseDes
 	return nil
 }
 
+// releaseCapacityLocked checks the resource budget before creating a release.
 func (b *Broker) releaseCapacityLocked(root *os.File, additional int64) error {
 	if err := b.pressureGateLocked(); err != nil {
 		return err
@@ -179,6 +183,7 @@ func (b *Broker) releaseCapacityLocked(root *os.File, additional int64) error {
 	return nil
 }
 
+// pendingReleaseStorage totals the disk reservation held by pending releases.
 func (b *Broker) pendingReleaseStorage(q queryer) (int64, error) {
 	var st unix.Stat_t
 	if unix.Stat(b.config.DataDir, &st) != nil {
@@ -210,16 +215,19 @@ func (b *Broker) pendingReleaseOn(q queryer, device string) (int64, error) {
 	return pending - min(max(run.written-written, 0), max(reserved-written, 0)), nil
 }
 
+// startReleaseLocked starts writing the output for a prepared release.
 func (b *Broker) startReleaseLocked(r releaseRecord) {
 	if b.releaseActive != nil || b.closed || b.recoveryBlocked || !Stage0Passed || r.terminal() || r.Receipt.AbortRequested || b.pressureGateLocked() != nil {
 		return
 	}
 	ctx, stopCause := context.WithCancelCause(context.Background())
+	// Convert a stop request into the standard release cancellation cause.
 	run := &releaseRun{id: r.Receipt.ReleaseID, cancel: func() { stopCause(context.Canceled) }, stopCause: stopCause, done: make(chan struct{})}
 	b.releaseActive = run
 	go b.writeReleaseOutput(ctx, run, r)
 }
 
+// resumeReleaseLocked continues an existing release using its stored authorization and destination binding.
 func (b *Broker) resumeReleaseLocked(ctx context.Context, r *releaseRecord) error {
 	if err := b.pressureGateLocked(); err != nil {
 		return err
@@ -234,6 +242,7 @@ func (b *Broker) resumeReleaseLocked(ctx context.Context, r *releaseRecord) erro
 	if j.InputReceipt == nil || j.InputReceipt.ObjectID != r.ObjectID || j.InputReceipt.SHA256 != r.SHA256 || j.InputReceipt.ByteSize != r.ByteSize {
 		return failure("INPUT_HASH_MISMATCH", 409)
 	}
+	// Recheck authorization under the database budget before continuing.
 	binding, err := b.currentReleaseAuthorization(ctx, j, func(tx *sql.Tx) error { return b.databaseBudget(tx) })
 	if err != nil {
 		return err
@@ -317,11 +326,13 @@ func (b *Broker) commitResumeLocked(ctx context.Context, r *releaseRecord, bindi
 	return nil
 }
 
+// sameReleaseBinding compares the saved and current assumptions that authorize one release.
 func sameReleaseBinding(a, b releaseBinding) bool {
 	a.AuthorizedAt, b.AuthorizedAt = "", ""
 	return a == b
 }
 
+// nextReleaseLocked selects the next release step from its persisted state.
 func (b *Broker) nextReleaseLocked() {
 	if b.closed || b.recoveryBlocked || !Stage0Passed || b.releaseActive != nil {
 		return
@@ -344,8 +355,10 @@ func (b *Broker) nextReleaseLocked() {
 	}
 }
 
+// writeReleaseOutput copies and verifies the original in the release staging area.
 func (b *Broker) writeReleaseOutput(ctx context.Context, run *releaseRun, r releaseRecord) {
 	var cause error
+	// Release the running slot and reconcile the resulting release state.
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -433,6 +446,7 @@ func (b *Broker) writeReleaseOutput(ctx context.Context, run *releaseRun, r rele
 	monitorDone := make(chan struct{})
 	monitorStop := make(chan struct{})
 	var monitorErr error
+	// Watch release copy pressure and interrupt the copy when required.
 	go func() {
 		defer close(monitorDone)
 		ticker := time.NewTicker(time.Second)
@@ -459,6 +473,7 @@ func (b *Broker) writeReleaseOutput(ctx context.Context, run *releaseRun, r rele
 			}
 		}
 	}()
+	// Stop and join the copy monitor before returning.
 	defer func() { close(monitorStop); <-monitorDone }()
 	h := sha256.New()
 	buf := make([]byte, 128<<10)
@@ -547,6 +562,7 @@ func (b *Broker) writeReleaseOutput(ctx context.Context, run *releaseRun, r rele
 	cause = b.publishReleaseLocked(context.Background(), &current, root, staging)
 }
 
+// errorCodeForRelease maps an operation failure to its release reason code.
 func errorCodeForRelease(err error) string {
 	var e *Error
 	if errors.As(err, &e) {
@@ -555,6 +571,7 @@ func errorCodeForRelease(err error) string {
 	return "RECOVERY_REQUIRED"
 }
 
+// releaseContextError maps interruption of a release to its recorded error.
 func releaseContextError(ctx context.Context) error {
 	cause := context.Cause(ctx)
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
@@ -563,6 +580,7 @@ func releaseContextError(ctx context.Context) error {
 	return cause
 }
 
+// publishReleaseLocked publishes the staged original and settles the persistent release state.
 func (b *Broker) publishReleaseLocked(ctx context.Context, r *releaseRecord, root, staging *os.File) error {
 	if err := b.pressureGateLocked(); err != nil {
 		return err

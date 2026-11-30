@@ -1,3 +1,4 @@
+// QEMU monitor identity and observations for workspace fixtures.
 package fixturebridge
 
 import (
@@ -47,10 +48,12 @@ type qmpClient struct {
 	maximumWrites int
 }
 
+// newQMPClient constructs a client for the QEMU monitor connection.
 func newQMPClient(conn net.Conn, timeout time.Duration) *qmpClient {
 	return &qmpClient{conn: conn, reader: bufio.NewReaderSize(conn, qmpLineLimit+1), readTimeout: timeout, maximumWrites: 5}
 }
 
+// qmpDigest computes the digest used in QMP evidence.
 func qmpDigest(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
@@ -129,6 +132,7 @@ func qmpGreeting(value object) error {
 	return nil
 }
 
+// emptyReturn checks for an empty successful QMP result.
 func emptyReturn(value any, err error) error {
 	if err != nil {
 		return err
@@ -272,6 +276,7 @@ func armBlockIO(run string) (*qmpFixture, error) {
 	socket := filepath.Join(run, "qmp.sock")
 	evidence := object{"schema": 1, "fixture": "workspace-block-io", "run_directory": run, "armed": false, "observed": false}
 	record := &qmpFixture{evidence: evidence, path: filepath.Join(run, "fixture-qmp.json")}
+	// Retain failure evidence before returning the QMP error.
 	fail := func(err error) (*qmpFixture, error) {
 		evidence["failure"] = err.Error()
 		if record.client != nil {
@@ -363,12 +368,14 @@ func (f *qmpFixture) save() error {
 	return errors.New("QMP_RECORD_REDUCED")
 }
 
+// fdOf extracts a connection's file descriptor.
 func fdOf(conn *net.UnixConn) uintptr {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return ^uintptr(0)
 	}
 	var fd uintptr
+	// Obtain the underlying socket descriptor.
 	if raw.Control(func(value uintptr) { fd = value }) != nil {
 		return ^uintptr(0)
 	}
@@ -393,6 +400,7 @@ type qmpPeerFacts struct {
 	identity   func(pid int) (object, error)
 }
 
+// systemPeerFacts supplies the system calls used to identify the peer.
 func systemPeerFacts() qmpPeerFacts {
 	return qmpPeerFacts{uid: os.Getuid(), group: unix.Getpgrp(), procArgs: procArgs, identity: hostvm.NativeIdentity}
 }

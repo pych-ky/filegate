@@ -1,3 +1,4 @@
+// Host resource pressure observation and service admission.
 package broker
 
 import (
@@ -22,6 +23,7 @@ type hostPressure struct {
 	done        chan struct{}
 }
 
+// pressureMarker returns the persisted pressure marker for the service state.
 func (b *Broker) pressureMarker(blocked bool) error {
 	path := filepath.Join(b.config.DataDir, "host-pressure.blocked")
 	file, err := openPrivate(path, os.O_RDWR, 0)
@@ -51,6 +53,7 @@ func (b *Broker) pressureMarker(blocked bool) error {
 	return nil
 }
 
+// configurePressure initializes host pressure monitoring.
 func (b *Broker) configurePressure() error {
 	monitor, err := pressure.Open()
 	if err != nil {
@@ -82,6 +85,7 @@ func (b *Broker) configurePressure() error {
 	return nil
 }
 
+// observePressureLocked updates the broker's pressure state from the current observation.
 func (b *Broker) observePressureLocked(sample pressure.Sample, measurement error, allowRecovery bool) {
 	p := b.pressure
 	if p == nil || b.closed {
@@ -137,6 +141,7 @@ func (b *Broker) observePressureLocked(sample pressure.Sample, measurement error
 	p.blocked, p.marker, p.reason = false, false, ""
 }
 
+// pressureGateLocked returns the admission constraint imposed by host resource pressure.
 func (b *Broker) pressureGateLocked() error {
 	if b.closed {
 		return failure("SERVICE_STOPPING", 503)
@@ -152,6 +157,7 @@ func (b *Broker) pressureGateLocked() error {
 	return nil
 }
 
+// pressureLoop refreshes the pressure state while the broker is running.
 func (b *Broker) pressureLoop() {
 	p := b.pressure
 	defer close(p.done)
@@ -185,6 +191,7 @@ func (b *Broker) pressureLoop() {
 	}
 }
 
+// closePressure stops the host pressure observer.
 func (b *Broker) closePressure() {
 	if b.pressure != nil {
 		close(b.pressure.stop)

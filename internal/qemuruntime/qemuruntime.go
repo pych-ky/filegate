@@ -13,10 +13,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -76,8 +78,11 @@ func (m Manifest) Files() map[string]string {
 	return files
 }
 
+// System returns the pinned QEMU system executable.
 func (m Manifest) System() File { return m.Executables[SystemName] }
-func (m Manifest) Image() File  { return m.Executables[ImageName] }
+
+// Image returns the pinned QEMU disk image executable.
+func (m Manifest) Image() File { return m.Executables[ImageName] }
 
 // scope separates the fixed requirement from the derivation so isolated copies can exercise the same code.
 type scope struct {
@@ -92,6 +97,7 @@ var fixed = scope{keg: Keg, cellar: "/opt/homebrew/Cellar/", system: []string{"/
 // Environment is the fixed environment for QEMU tools started from Go, the same one the native watchdog gives the VM, so DYLD_* cannot redirect loading.
 func Environment() []string { return []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"} }
 
+// HostOS reads and validates the active macOS product version and build.
 func HostOS() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -135,6 +141,7 @@ func systemVersion(server, system, cryptex string) (string, bool) {
 	return "ProductName:\t\t" + name + "\nProductVersion:\t\t" + version + "\nBuildVersion:\t\t" + build + "\n", true
 }
 
+// readPlist reads the bounded contents of a regular system plist.
 func readPlist(path string) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -160,6 +167,7 @@ var plistKeys = map[string]bool{"BuildID": true, "ProductBuildVersion": true, "P
 func plistStrings(body []byte) (map[string]string, bool) {
 	d := xml.NewDecoder(bytes.NewReader(body))
 	var tokenErr error
+	// Read the next token outside text content, skipping blank character data.
 	next := func() xml.Token {
 		for {
 			t, err := d.Token()
@@ -172,10 +180,12 @@ func plistStrings(body []byte) (map[string]string, bool) {
 			}
 		}
 	}
+	// Check the expected opening element and attributes.
 	start := func(t xml.Token, name string, attrs ...xml.Attr) bool {
 		s, ok := t.(xml.StartElement)
 		return ok && s.Name == xml.Name{Local: name} && len(s.Attr) == len(attrs) && (len(attrs) == 0 || s.Attr[0] == attrs[0])
 	}
+	// Check the expected closing element.
 	end := func(t xml.Token, name string) bool {
 		e, ok := t.(xml.EndElement)
 		return ok && e.Name == xml.Name{Local: name}
@@ -188,6 +198,7 @@ func plistStrings(body []byte) (map[string]string, bool) {
 		}
 		return t
 	}
+	// Read one string element while preserving the original text.
 	text := func(t xml.Token, name string) (string, bool) {
 		if !start(t, name) {
 			return "", false
@@ -258,14 +269,8 @@ func Observe(m Manifest, host string) (string, error) {
 	if m.HostOS != host {
 		return "", errors.New("QEMU_RUNTIME_HOST_CHANGED")
 	}
-	files := m.Files()
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
 	h := sha256.New()
-	for _, path := range paths {
+	for _, path := range slices.Sorted(maps.Keys(m.Files())) {
 		var st unix.Stat_t
 		if actual, err := filepath.EvalSymlinks(path); err != nil || actual != path || unix.Lstat(path, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
 			return "", errors.New("QEMU_RUNTIME_FILE_CHANGED")
@@ -309,12 +314,14 @@ func Decode(value any) (Manifest, error) {
 	return m, nil
 }
 
+// Digest hashes the serialized runtime manifest.
 func Digest(m Manifest) string {
 	body, _ := json.Marshal(m)
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
 }
 
+// capture records executable, library, and dependency identities for the configured keg.
 func (s scope) capture(host string) (Manifest, error) {
 	m := Manifest{Schema: 1, Kind: Kind, Keg: s.keg, Version: Version, HostOS: host, Executables: map[string]File{}, Libraries: map[string]string{}, Edges: []Edge{}, SystemEdges: []Edge{}, SystemPolicy: SystemPolicy, DynamicLoadPolicy: DynamicLoadPolicy}
 	names := map[string]string{}
@@ -364,6 +371,7 @@ func (s scope) capture(host string) (Manifest, error) {
 		}
 	}
 	for _, edges := range [][]Edge{m.Edges, m.SystemEdges} {
+		// Sort by dependency origin, command, and install name.
 		sort.Slice(edges, func(i, j int) bool {
 			a, b := edges[i], edges[j]
 			return a.From+"\x00"+a.Command+"\x00"+a.InstallName < b.From+"\x00"+b.Command+"\x00"+b.InstallName
@@ -372,6 +380,7 @@ func (s scope) capture(host string) (Manifest, error) {
 	return m, nil
 }
 
+// verify compares a manifest with the current host and dependency closure.
 func (s scope) verify(m Manifest, host string) (string, error) {
 	if m.Schema != 1 || m.Kind != Kind || m.Keg != s.keg || m.Version != Version || m.SystemPolicy != SystemPolicy || m.DynamicLoadPolicy != DynamicLoadPolicy || len(m.Executables) != len(s.executables) || len(m.Libraries) == 0 || len(m.Libraries) > closureLimit {
 		return "", errors.New("QEMU_RUNTIME_RECORD_INVALID")
@@ -408,6 +417,7 @@ func (s scope) verify(m Manifest, host string) (string, error) {
 	return Digest(m), nil
 }
 
+// systemName recognizes normalized paths served by the macOS system runtime.
 func (s scope) systemName(name string) bool {
 	for _, prefix := range s.system {
 		if strings.HasPrefix(name, prefix) && filepath.Clean(name) == name {
@@ -437,6 +447,7 @@ var dylibCommands = map[macho.LoadCmd]string{0xc: "LC_LOAD_DYLIB", 0x80000018: "
 // LC_RPATH only affects @rpath names, and every @-relative install name is already refused.
 var refusedCommands = map[macho.LoadCmd]bool{0x27: true}
 
+// read opens an expected library or executable and records its bytes and Mach-O dependencies.
 func (s scope) read(path string, want macho.Type) (string, []load, error) {
 	if actual, err := filepath.EvalSymlinks(path); err != nil || actual != path {
 		return "", nil, errors.New("QEMU_RUNTIME_FILE_CHANGED")

@@ -1,3 +1,4 @@
+// AV internal observation and comparison fixtures.
 package fixtures
 
 import (
@@ -128,12 +129,15 @@ var avInternalDiagnostics = map[string]string{
 	"vba-entry": "in cli_vba_readdir()", "vba-little-endian": "vba_readdir: Guessing little-endian", "vba-records-0": "vba_readdir: VBA Record count 0", "vba-records-1000": "vba_readdir: VBA Record count 1000", "vba-records-1001": "vba_readdir: VBA Record count 1001", "vba-record-limit": "vba_readdir: VBA Record count too big", "vba-empty-name": "vba_readdir: zero name length",
 }
 
+// boolInt converts a boolean to the integer value used in observation comparisons.
 func boolInt(value bool) int {
 	if value {
 		return 1
 	}
 	return 0
 }
+
+// avInternalWitness compares recorded observations with the expected result.
 func avInternalWitness(id, route string, limited bool, value avObservation) bool {
 	if !value.Valid {
 		return false

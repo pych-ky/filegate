@@ -1,3 +1,4 @@
+// Pressure levels and sample format shared by the broker monitors.
 package pressure
 
 import "errors"

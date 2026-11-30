@@ -1,9 +1,7 @@
+// Verify release recovery at a recorded publication boundary.
 package verification
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +60,7 @@ type releaseBoundaryPlan struct {
 	ReleaseKey string `json:"release_key"`
 }
 
+// releaseBoundaryFormal checks whether the path lies within the formal verification directory.
 func releaseBoundaryFormal(h *Harness, path string) bool {
 	home, err := os.UserHomeDir()
 	Must(err)
@@ -74,12 +73,14 @@ func releaseBoundaryFormal(h *Harness, path string) bool {
 	return false
 }
 
+// releaseBoundaryIdentity reads the filesystem identity of a release path.
 func releaseBoundaryIdentity(path string) Object {
 	var info unix.Stat_t
 	Must(unix.Lstat(path, &info))
 	return Object{"device": uint64(info.Dev), "inode": info.Ino, "mode": uint32(info.Mode), "size": info.Size}
 }
 
+// releaseBoundaryEntries lists the entries in a release directory.
 func releaseBoundaryEntries(path string) []string {
 	entries, err := os.ReadDir(path)
 	Must(err)
@@ -91,6 +92,17 @@ func releaseBoundaryEntries(path string) []string {
 	return names
 }
 
+// checkReleaseInputRoots checks the two fixture root registrations before a release trial.
+func checkReleaseInputRoots(h *Harness, inputRoot string) {
+	roots := h.Query("SELECT CAST(value AS TEXT) FROM config WHERE name='input_roots'")
+	recorded := ""
+	if len(roots) == 1 {
+		recorded, _ = roots[0][0].(string)
+	}
+	h.Check("recorded_input_roots", recorded != "" && Equal(Decode([]byte(recorded)), Object{"alias": inputRoot, "fixture": inputRoot}))
+}
+
+// releaseBoundaryCount requires a release query to return one numeric value.
 func releaseBoundaryCount(h *Harness, query string, args ...any) int64 {
 	rows := h.Query(query, args...)
 	if len(rows) != 1 || len(rows[0]) != 1 {
@@ -99,6 +111,7 @@ func releaseBoundaryCount(h *Harness, query string, args ...any) int64 {
 	return Int(Object{"n": rows[0][0]}, "n")
 }
 
+// releaseBoundaryLedger reads the resource and history counts for a release.
 func releaseBoundaryLedger(h *Harness, release string) Object {
 	return Object{
 		"release_pins":         releaseBoundaryCount(h, "SELECT count(*) FROM resource_pins WHERE owner_id=?", release),
@@ -108,6 +121,7 @@ func releaseBoundaryLedger(h *Harness, release string) Object {
 	}
 }
 
+// releaseBoundaryPlanChecks validates the plan required for the release boundary suite.
 func releaseBoundaryPlanChecks(h *Harness) (releaseBoundaryPlan, Object) {
 	return releaseStopPlanChecks(h, releaseBoundarySpec)
 }
@@ -115,15 +129,8 @@ func releaseBoundaryPlanChecks(h *Harness) (releaseBoundaryPlan, Object) {
 // releaseStopPlanChecks binds the reviewed plan, the overlay build and the scan runtime before any service starts.
 func releaseStopPlanChecks(h *Harness, spec releaseStopSpec) (releaseBoundaryPlan, Object) {
 	h.Check("reviewed_plan_and_external_broker_required", h.BinaryProof != "" && h.Binary != "")
-	body := deliveryRead(h.BinaryProof, 65536)
 	var plan releaseBoundaryPlan
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	Must(decoder.Decode(&plan))
-	if decoder.Decode(new(any)) != io.EOF {
-		panic(Failure{"RELEASE_BOUNDARY_PLAN_TRAILING_DATA"})
-	}
-	h.Record["plan_sha256"] = Digest(body)
+	h.Record["plan_sha256"] = readVerificationPlan(h.BinaryProof, &plan, "RELEASE_BOUNDARY_PLAN_TRAILING_DATA")
 	paths := []string{plan.DataDirectory, plan.InputRoot, plan.Broker.Path, plan.BuildReceipt.Path, plan.Scan.Runner.Path, plan.Scan.Workspace, plan.Scan.Receipt.Path, plan.Scan.Proof.Path, plan.Registration.Path, plan.Input.Path, plan.Destination.Path}
 	safe := true
 	for _, path := range paths {
@@ -193,7 +200,9 @@ func releaseStopPlanChecks(h *Harness, spec releaseStopSpec) (releaseBoundaryPla
 // releaseBoundaryFailureState stops only this suite's broker within the broker's own budget and records what is still held.
 func releaseBoundaryFailureState(h *Harness, plan releaseBoundaryPlan, slotState string, pid int) Object {
 	state := Object{"broker_pid": pid, "stop_timeout_seconds": int64(h.StopTimeout / time.Second), "slot_and_ownership_files_left_untouched": true}
+	// Run and record a single cleanup observation.
 	step := func(name string, run func()) {
+		// Record a failed cleanup observation.
 		defer func() {
 			if failure := recover(); failure != nil {
 				state[name+"_failure"] = failureRecord(failure)
@@ -201,11 +210,13 @@ func releaseBoundaryFailureState(h *Harness, plan releaseBoundaryPlan, slotState
 		}()
 		run()
 	}
+	// Record the broker state and stop it.
 	step("stop", func() {
 		state["broker_running_before_stop"] = h.ServiceAlive()
 		h.Stop(false)
 	})
 	state["broker_stopped"] = h.Process == nil
+	// Read the VM slot state if available.
 	step("slot", func() {
 		path := filepath.Join(slotState, "active-vm.json")
 		slot := Object{"present": Exists(path)}
@@ -217,6 +228,7 @@ func releaseBoundaryFailureState(h *Harness, plan releaseBoundaryPlan, slotState
 		}
 		state["shared_vm_slot"] = slot
 	})
+	// Read release state from the expected database.
 	step("database", func() {
 		if h.Data != plan.DataDirectory || !Exists(filepath.Join(h.Data, "state.sqlite")) {
 			return
@@ -231,6 +243,7 @@ func releaseBoundaryFailureState(h *Harness, plan releaseBoundaryPlan, slotState
 	return state
 }
 
+// runReleaseBoundary verifies publication recovery using the reviewed boundary plan.
 func runReleaseBoundary(h *Harness) {
 	Must(os.Unsetenv(releaseBoundaryMarker))
 	h.Record["kind"] = "filegate-release-boundary"
@@ -266,12 +279,7 @@ func runReleaseBoundary(h *Harness) {
 	h.Data, h.InputDirectory = plan.DataDirectory, plan.InputRoot
 	h.Socket = filepath.Join(h.Data, "filegate.sock")
 	h.Check("dedicated_state_registration", Exists(filepath.Join(h.Data, "state.sqlite")) && plan.Registration.Path == filepath.Join(h.Data, "update-runtime.json"))
-	roots := h.Query("SELECT CAST(value AS TEXT) FROM config WHERE name='input_roots'")
-	recorded := ""
-	if len(roots) == 1 {
-		recorded, _ = roots[0][0].(string)
-	}
-	h.Check("recorded_input_roots", recorded != "" && Equal(Decode([]byte(recorded)), Object{"alias": plan.InputRoot, "fixture": plan.InputRoot}))
+	checkReleaseInputRoots(h, plan.InputRoot)
 	openBefore := releaseBoundaryCount(h, "SELECT count(*) FROM releases WHERE state NOT IN ('COMMITTED','ABORTED','PUBLISHED_UNVERIFIED')")
 	before := deliveryRowSnapshot(h)
 	h.Check("dedicated_state_has_no_inflight_work", Int(before, "reservations", "count") == 0 && Int(before, "scan_queue", "count") == 0 && Int(before, "resource_pins", "count") == 0 && Int(before, "release_reservations", "count") == 0)
@@ -280,8 +288,7 @@ func runReleaseBoundary(h *Harness) {
 	definition := deliveryAdoption(h, control, Decode(deliveryRead(plan.Registration.Path, 1<<20)))
 	now, err := updatecontrol.ReadClock()
 	Must(err)
-	confirmed := Map(definition, "confirmed")
-	h.Check("fresh_existing_definition_no_update", now.Boot == Str(confirmed, "boot") && now.UTC >= Int(confirmed, "utc") && now.UTC-Int(confirmed, "utc") <= 85800 && now.ContinuousNS >= uint64(Int(confirmed, "continuous_ns")) && now.ContinuousNS-uint64(Int(confirmed, "continuous_ns")) <= 85800000000000)
+	h.Check("fresh_existing_definition_no_update", deliveryDefinitionFresh(definition, now))
 	if !Exists(plan.Destination.Path) {
 		Must(os.Mkdir(plan.Destination.Path, 0700))
 	}

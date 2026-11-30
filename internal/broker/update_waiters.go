@@ -1,7 +1,9 @@
+// Persistent coordination of scans waiting for a definition update.
 package broker
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	updatecontrol "filegate.local/filegate/internal/update"
 )
@@ -56,6 +58,7 @@ func (b *Broker) prepareUpdateScanLocked(id string) (bool, error) {
 	return false, b.settleUpdateJobLocked(id, "", control.LastUpdateID, false, reason)
 }
 
+// parkUpdateJobLocked records a job waiting for a usable definition.
 func (b *Broker) parkUpdateJobLocked(id, updateID string) error {
 	ctx := context.Background()
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -80,10 +83,7 @@ func (b *Broker) parkUpdateJobLocked(id, updateID string) error {
 	if _, err = tx.Exec("DELETE FROM scan_queue WHERE job_id=? AND attempt_id=?", id, j.AttemptID); err != nil {
 		return storageError()
 	}
-	if writeJob(ctx, tx, j) != nil {
-		return storageError()
-	}
-	if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID); err != nil {
+	if writeJobAndAttempt(ctx, tx, j) != nil {
 		return storageError()
 	}
 	if tx.Commit() != nil {
@@ -92,6 +92,7 @@ func (b *Broker) parkUpdateJobLocked(id, updateID string) error {
 	return nil
 }
 
+// settleUpdateJobLocked moves a waiting job forward or records why it cannot resume.
 func (b *Broker) settleUpdateJobLocked(id, attemptID, updateID string, fresh bool, reason string) error {
 	ctx := context.Background()
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -132,10 +133,7 @@ func (b *Broker) settleUpdateJobLocked(id, attemptID, updateID string, fresh boo
 				return storageError()
 			}
 		}
-		if writeJob(ctx, tx, j) != nil {
-			return storageError()
-		}
-		if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), attemptID); err != nil {
+		if writeJobAndAttempt(ctx, tx, j) != nil {
 			return storageError()
 		}
 	}
@@ -151,25 +149,17 @@ func (b *Broker) settleUpdateJobLocked(id, attemptID, updateID string, fresh boo
 	return nil
 }
 
+// resolveUpdateWaitersLocked settles jobs waiting on the current definition control state.
 func (b *Broker) resolveUpdateWaitersLocked(control updatecontrol.Control, now updatecontrol.Clock) error {
-	rows, err := b.db.Query("SELECT job_id,attempt_id,update_id FROM update_waiters ORDER BY rowid")
-	if err != nil {
-		return storageError()
-	}
 	type waiter struct{ job, attempt, update string }
-	var waiters []waiter
-	for rows.Next() {
+	// Scan the job, scan attempt and update that make up a waiter's binding.
+	waiters, err := queryRows(context.Background(), b.db, func(row *sql.Rows) (waiter, error) {
 		var w waiter
-		if rows.Scan(&w.job, &w.attempt, &w.update) != nil {
-			rows.Close()
-			return storageError()
-		}
-		waiters = append(waiters, w)
-	}
-	err = rows.Err()
-	rows.Close()
+		err := row.Scan(&w.job, &w.attempt, &w.update)
+		return w, err
+	}, "SELECT job_id,attempt_id,update_id FROM update_waiters ORDER BY rowid")
 	if err != nil {
-		return storageError()
+		return err
 	}
 	fresh, err := b.freshScanDefinition(control, nil)
 	if err != nil {

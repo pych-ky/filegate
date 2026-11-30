@@ -1,9 +1,7 @@
+// Verify pending release recovery while publication is unresolved.
 package verification
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,6 +32,7 @@ type releaseUnknownPlan struct {
 	PreservedDestinations []releaseReplayDestination `json:"preserved_destinations"`
 }
 
+// releaseUnknownIdentity reads and record the identity of a release artifact.
 func releaseUnknownIdentity(h *Harness, label, path string) Object {
 	identity, err := releaseUnknownStat(path)
 	Must(err)
@@ -53,10 +52,12 @@ type releaseUnknownRun struct {
 	openBefore                                    int64
 }
 
+// runReleaseUnknown runs the unresolved publication recovery case.
 func runReleaseUnknown(h *Harness) {
 	releaseUnknownCase(h, releaseUnknownCaseSpec{"filegate-release-unknown", "unresolved INTENT with neither final nor temp: the reviewed prepublish broker stops before the rename, the release temp is moved to a private holding directory, and a same-boot restart and same-key resend must not publish, copy again or settle; cleanup restores the same temp and aborts through the ordinary API; existing genuine PASS job, dedicated state and private destination", "filegate-release-unknown-plan"}, releaseUnknownResendAndAbort)
 }
 
+// releaseUnknownCase runs a recovery case with a suite-specific completion check.
 func releaseUnknownCase(h *Harness, spec releaseUnknownCaseSpec, settle func(*Harness, *releaseUnknownRun)) {
 	Must(os.Unsetenv(releaseBoundaryMarker))
 	Must(os.Unsetenv(releasePrepublishMarker))
@@ -67,15 +68,8 @@ func releaseUnknownCase(h *Harness, spec releaseUnknownCaseSpec, settle func(*Ha
 	h.Record["temp_in_holding"] = false
 	plan, receipt := releaseStopPlanChecks(h, releasePrepublishSpec)
 	h.Check("unknown_plan_supplied", h.Inputs != "")
-	body := deliveryRead(h.Inputs, 65536)
 	var extra releaseUnknownPlan
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	Must(decoder.Decode(&extra))
-	if decoder.Decode(new(any)) != io.EOF {
-		panic(Failure{"RELEASE_UNKNOWN_PLAN_TRAILING_DATA"})
-	}
-	h.Record["unknown_plan_sha256"] = Digest(body)
+	h.Record["unknown_plan_sha256"] = readVerificationPlan(h.Inputs, &extra, "RELEASE_UNKNOWN_PLAN_TRAILING_DATA")
 	state := filepath.Dir(plan.DataDirectory)
 	identifier := regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	scoped := extra.Schema == 1 && extra.Kind == spec.PlanKind && extra.MainPlanSHA256 == Str(h.Record, "plan_sha256") && deliveryJobID.MatchString(extra.JobID) && regexp.MustCompile(`^attempt_[0-9a-f]{32}$`).MatchString(extra.AttemptID) && extra.ReleaseKey != "" && extra.ReleaseKey != plan.ReleaseKey && identifier.MatchString(extra.Destination.ID) && deliverySafePath(extra.Destination.Path) && filepath.Dir(extra.Destination.Path) == state && deliverySafePath(extra.HoldingPath) && filepath.Dir(extra.HoldingPath) == state && extra.HoldingPath != extra.Destination.Path && !releaseBoundaryFormal(h, extra.Destination.Path) && !releaseBoundaryFormal(h, extra.HoldingPath) && len(extra.PreservedDestinations) > 0
@@ -102,10 +96,13 @@ func releaseUnknownCase(h *Harness, spec releaseUnknownCaseSpec, settle func(*Ha
 	h.StopTimeout = releaseBoundaryStopTimeout
 	pid := 0
 	staging := filepath.Join(extra.Destination.Path, ".filegate-staging")
+	// Capture retained state when an unresolved release check fails.
 	defer func() {
 		if failure := recover(); failure != nil {
 			h.Record["failure_state"] = releaseBoundaryFailureState(h, plan, runtime.State, pid)
+			// Record available release file evidence.
 			func() {
+				// Keep the original failure if the file evidence is unavailable.
 				defer func() { _ = recover() }()
 				h.Record["failure_files"] = Object{"holding": releaseReplayDirectory(h, "holding", extra.HoldingPath), "staging": releaseReplayDirectory(h, "staging", staging)}
 			}()
@@ -117,12 +114,7 @@ func releaseUnknownCase(h *Harness, spec releaseUnknownCaseSpec, settle func(*Ha
 	deliveryPrivate(h, "dedicated_input_root", plan.InputRoot)
 	h.Data, h.InputDirectory = plan.DataDirectory, plan.InputRoot
 	h.Socket = filepath.Join(h.Data, "filegate.sock")
-	roots := h.Query("SELECT CAST(value AS TEXT) FROM config WHERE name='input_roots'")
-	recorded := ""
-	if len(roots) == 1 {
-		recorded, _ = roots[0][0].(string)
-	}
-	h.Check("recorded_input_roots", recorded != "" && Equal(Decode([]byte(recorded)), Object{"alias": plan.InputRoot, "fixture": plan.InputRoot}))
+	checkReleaseInputRoots(h, plan.InputRoot)
 	before := deliveryRowSnapshot(h)
 	h.Check("dedicated_state_has_no_inflight_work", Int(before, "reservations", "count") == 0 && Int(before, "scan_queue", "count") == 0 && Int(before, "resource_pins", "count") == 0 && Int(before, "release_reservations", "count") == 0)
 	control := Map(SnapshotUpdate(filepath.Join(h.Data, "state.sqlite"), true, false), "control")
@@ -130,8 +122,7 @@ func releaseUnknownCase(h *Harness, spec releaseUnknownCaseSpec, settle func(*Ha
 	definition := deliveryAdoption(h, control, Decode(deliveryRead(plan.Registration.Path, 1<<20)))
 	now, err := updatecontrol.ReadClock()
 	Must(err)
-	confirmed := Map(definition, "confirmed")
-	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == extra.DefinitionUpdateID && Int(definition, "generation") == extra.DefinitionGeneration && now.Boot == Str(confirmed, "boot") && now.UTC >= Int(confirmed, "utc") && now.UTC-Int(confirmed, "utc") <= 85800 && now.ContinuousNS >= uint64(Int(confirmed, "continuous_ns")) && now.ContinuousNS-uint64(Int(confirmed, "continuous_ns")) <= 85800000000000)
+	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == extra.DefinitionUpdateID && Int(definition, "generation") == extra.DefinitionGeneration && deliveryDefinitionFresh(definition, now))
 	for _, path := range []string{extra.Destination.Path, extra.HoldingPath} {
 		if !Exists(path) {
 			Must(os.Mkdir(path, 0700))

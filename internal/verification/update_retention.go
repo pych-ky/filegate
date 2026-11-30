@@ -1,9 +1,11 @@
+// Verify retention and cleanup of update artifacts.
 package verification
 
 import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 var updateRetentionCases = []string{"protection-and-expiry", "recent-and-unstarted", "absent-root-reappeared", "after-intent", "after-unlink", "after-directory-sync", "before-db", "unknown-file", "replaced-inode", "unlink-denied", "db-failure"}
 
+// init registers the update retention suite.
 func init() { Register("update-retention", runUpdateRetention) }
 
 type retentionFile struct {
@@ -49,6 +52,7 @@ type retentionAdoption struct {
 	DefinitionImage updatecontrol.DefinitionImageManifest `json:"definition_image"`
 }
 
+// retentionSQL runs a fixture statement against the update database.
 func retentionSQL(h *Harness, query string, args ...any) {
 	db, err := sql.Open("sqlite3", filepath.Join(h.Data, "state.sqlite"))
 	Must(err)
@@ -56,6 +60,8 @@ func retentionSQL(h *Harness, query string, args ...any) {
 	_, err = db.Exec(query, args...)
 	Must(err)
 }
+
+// retentionSnapshot records update retention state and artifacts.
 func retentionSnapshot(h *Harness) Object {
 	rows := h.Query("SELECT data FROM update_control")
 	var raw string
@@ -98,6 +104,8 @@ func retentionSnapshot(h *Harness) Object {
 	result["retention"] = retention
 	return result
 }
+
+// retentionAttempt seeds an update attempt at the selected age.
 func retentionAttempt(id string, clock updatecontrol.Clock, old, adopted bool) updatecontrol.Attempt {
 	days := int64(1)
 	if old {
@@ -110,6 +118,8 @@ func retentionAttempt(id string, clock updatecontrol.Clock, old, adopted bool) u
 	}
 	return a
 }
+
+// retentionGeneration seeds a definition generation for retention verification.
 func retentionGeneration(h *Harness, id string, clock updatecontrol.Clock, snapshot updatecontrol.Snapshot, old bool) updatecontrol.DefinitionSet {
 	directory := filepath.Join(h.Data, "definitions", id)
 	Must(os.MkdirAll(directory, 0700))
@@ -177,25 +187,16 @@ func retentionGeneration(h *Harness, id string, clock updatecontrol.Clock, snaps
 	Write(filepath.Join(runtime, "producer.lock"), nil)
 	bound := Object{"schema": 1, "job_id": requested.JobID, "attempt_id": id, "input_sha256": requested.ExpectedSHA, "byte_size": requested.ByteSize, "kind": "native_guardian"}
 	native := Object{"cleanup_all_exited": true, "temporary_service_absent": true, "cleanup_after": []Object{{"same_identity_live": false}}, "guardian_result_verified": true, "terminal": Object{"all_exited": true}}
-	proof := Object{}
-	for k, v := range bound {
-		proof[k] = v
-	}
+	proof := maps.Clone(bound)
 	proof["stopped"] = true
 	proof["evidence"] = Object{"path": "watchdog/results.json", "sha256": Digest(Encoded(native))}
 	proof["checks"] = Object{"identities_stopped": true, "service_absent": true, "guardian_verified": true}
 	slot := Object{"synthetic_history": true}
-	intent := Object{}
-	for k, v := range bound {
-		intent[k] = v
-	}
+	intent := maps.Clone(bound)
 	intent["stop_proof_sha256"] = Digest(Encoded(proof))
 	intent["slot_owner_sha256"] = Digest(Encoded(slot))
 	intent["directories"] = []any{}
-	complete := Object{}
-	for k, v := range bound {
-		complete[k] = v
-	}
+	complete := maps.Clone(bound)
 	complete["cleanup_intent_sha256"] = Digest(Encoded(intent))
 	complete["stop_proof_sha256"] = Digest(Encoded(proof))
 	complete["raw_reclaimed"] = true
@@ -209,10 +210,15 @@ func retentionGeneration(h *Harness, id string, clock updatecontrol.Clock, snaps
 	retentionSQL(h, "INSERT INTO update_adoptions VALUES(?,?)", id, Encoded(adoption))
 	return updatecontrol.DefinitionSet{UpdateID: id, Generation: 1, Confirmed: clock, ManifestSHA256: adoption.ManifestSHA, ImageManifestSHA256: Digest(Encoded(imageManifest))}
 }
-func retentionStart(h *Harness) {
+
+// retentionStart starts the retention test broker and checks its operating state.
+func retentionStart(h *Harness) Object {
 	health := h.Start("--update-library-sha256", fixtureLibrary)
-	h.Check("gates_closed", GatesClosed(health))
+	h.Check("product_gates_enabled", gatesMatch(health, true), Object{"broker_health": health})
+	return health
 }
+
+// retentionSeed prepares the synthetic update retention state.
 func retentionSeed(h *Harness) (string, string, string, Object, updatecontrol.Clock) {
 	retentionStart(h)
 	source := filepath.Join(h.InputDirectory, "synthetic.txt")
@@ -238,6 +244,8 @@ func retentionSeed(h *Harness) (string, string, string, Object, updatecontrol.Cl
 	retentionSQL(h, "UPDATE update_control SET data=?", Encoded(control))
 	return old, current, last, job, clock
 }
+
+// retentionFaultBuild builds the isolated broker for retention fault verification.
 func retentionFaultBuild(h *Harness, fault string) string {
 	path := filepath.Join(h.Root, "internal/update/retention.go")
 	source := string(Read(path))
@@ -253,6 +261,8 @@ func retentionFaultBuild(h *Harness, fault string) string {
 	BuildOverlay(h, "update-retention", binary, map[string]string{path: source})
 	return binary
 }
+
+// runUpdateRetention runs the selected retention and cleanup cases.
 func runUpdateRetention(h *Harness) {
 	selected := h.Cases
 	if len(selected) == 0 {
@@ -269,8 +279,6 @@ func runUpdateRetention(h *Harness) {
 	h.Record["scope"] = "synthetic SQLite adoption/stop history; real local service and filesystem retention only; no VM, network, official signature or adoption acceptance"
 	h.Record["synthetic_image_digest_fields"] = true
 	h.Record["selected_cases"] = selected
-	h.Record["pass_enabled"] = false
-	h.Record["release_enabled"] = false
 	Write(filepath.Join(h.Out, "synthetic-input.txt"), InputA)
 	fault := filepath.Join(h.Out, "fault.txt")
 	Write(fault, nil)
@@ -286,10 +294,14 @@ func runUpdateRetention(h *Harness) {
 		out := filepath.Join(h.Out, name)
 		Must(os.Mkdir(out, 0700))
 		evidence := Object{}
+		// Run one update retention case.
 		func() {
+			// Stop the case and preserve its retained state.
 			defer func() {
 				failure := recover()
+				// Run broker cleanup before collecting retention evidence.
 				func() {
+					// Record a failed broker cleanup.
 					defer func() {
 						if stopped := recover(); stopped != nil {
 							sub.Record["cleanup_failure"] = failureRecord(stopped)
@@ -318,7 +330,9 @@ func runUpdateRetention(h *Harness) {
 			}()
 			old, current, last, job, clock := retentionSeed(sub)
 			target := filepath.Join(sub.Data, "definitions", old)
-			retentionStart(sub)
+			health := retentionStart(sub)
+			h.Record["pass_enabled"] = health["pass_enabled"]
+			h.Record["release_enabled"] = health["release_enabled"]
 			extra := map[string]bool{}
 			unstarted := []string{}
 			recent := ""
@@ -398,7 +412,9 @@ func runUpdateRetention(h *Harness) {
 				mode = name
 			}
 			Write(fault, []byte(mode))
+			// Request pruning and record the result.
 			func() {
+				// Record a pruning connection error.
 				defer func() {
 					if err := recover(); err != nil {
 						evidence["prune_response"] = Object{"connection_error": fmt.Sprint(err)}
@@ -507,6 +523,8 @@ func runUpdateRetention(h *Harness) {
 		}()
 	}
 }
+
+// failureRecordOrNil formats a failure when present.
 func failureRecordOrNil(value any) any {
 	if value == nil {
 		return nil

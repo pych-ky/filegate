@@ -1,3 +1,4 @@
+// Validation of antivirus coverage and reported scan evidence.
 package broker
 
 import (
@@ -12,6 +13,7 @@ type avReportValidation struct {
 	ConfirmedRejections []formatRejection
 }
 
+// validateAVFields checks the required fields of the antivirus result.
 func validateAVFields(body json.RawMessage) error {
 	names := []string{"schema_version", "profile_id", "process_status", "av_result", "results_complete", "binding_verified", "binding", "required_input_count", "normal_result_count", "exit_code", "stdout_bytes", "stdout_sha256", "stderr_bytes", "stderr_sha256", "reason_codes", "objects", "confirmed_detections"}
 	var fields map[string]json.RawMessage
@@ -55,7 +57,9 @@ func validateAVFields(body json.RawMessage) error {
 	return nil
 }
 
+// validateAVReport checks the antivirus result against the format report and expected runtime binding.
 func validateAVReport(r formatResult, a av.Result, expected *av.Binding) (avReportValidation, error) {
+	// Return the standard unusable-report result.
 	invalid := func() (avReportValidation, error) {
 		return avReportValidation{}, failure("REPORT_VALIDATION_FAILED", 409)
 	}
@@ -222,6 +226,7 @@ func validateAVReport(r formatResult, a av.Result, expected *av.Binding) (avRepo
 	return validated, nil
 }
 
+// avStream checks the length and digest of a captured output stream.
 func avStream(size int64, digest string, limit int64) bool {
 	const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	return size >= 0 && size <= limit && validDigest(digest) && (size != 0 || digest == emptySHA256)

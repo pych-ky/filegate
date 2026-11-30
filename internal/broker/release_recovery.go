@@ -1,3 +1,4 @@
+// Release recovery, output reconciliation and resource settlement.
 package broker
 
 import (
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// releaseFileState observes the current filesystem state for an output record.
 func releaseFileState(dir *os.File, name string, identity *releaseIdentity, digest string, size int64) (string, *os.File, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
@@ -45,6 +47,7 @@ func releaseFileState(dir *os.File, name string, identity *releaseIdentity, dige
 	return "MATCH", f, nil
 }
 
+// releaseAbsent checks whether the named release file is missing.
 func releaseAbsent(dir *os.File, name string) (bool, error) {
 	var st unix.Stat_t
 	err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
@@ -57,6 +60,7 @@ func releaseAbsent(dir *os.File, name string) (bool, error) {
 	return false, nil
 }
 
+// publicationAttempts loads the persisted publication attempts for a release.
 func (b *Broker) publicationAttempts(ctx context.Context, r releaseRecord) ([]releasePublicationAttempt, error) {
 	rows, err := b.db.QueryContext(ctx, "SELECT sequence,state,data FROM release_publication_attempts WHERE release_id=? ORDER BY sequence", r.Receipt.ReleaseID)
 	if err != nil {
@@ -86,6 +90,7 @@ func (b *Broker) publicationAttempts(ctx context.Context, r releaseRecord) ([]re
 	return result, nil
 }
 
+// resolvePublication determines what happened at an interrupted publication boundary.
 func (b *Broker) resolvePublication(ctx context.Context, attempt *releasePublicationAttempt, state, evidence string) error {
 	if attempt.State != "INTENT" {
 		return failure("RECOVERY_REQUIRED", 409)
@@ -102,12 +107,14 @@ func (b *Broker) resolvePublication(ctx context.Context, attempt *releasePublica
 	return nil
 }
 
+// holdRelease records a release whose output or cleanup still needs reconciliation.
 func (b *Broker) holdRelease(ctx context.Context, r *releaseRecord, code string) error {
 	r.Receipt.State = "RECOVERY_REQUIRED"
 	r.Receipt.ReasonCodes = []string{code}
 	return b.saveRelease(ctx, *r)
 }
 
+// recoverReleases reconciles releases left incomplete at broker startup.
 func (b *Broker) recoverReleases() error {
 	ctx := context.Background()
 	ids, err := b.releaseIDs(ctx, false)
@@ -126,6 +133,7 @@ func (b *Broker) recoverReleases() error {
 	return nil
 }
 
+// reconcileReleaseLocked resumes or finalizes a release from its persisted state.
 func (b *Broker) reconcileReleaseLocked(ctx context.Context, r *releaseRecord) error {
 	if r.terminal() {
 		return nil
@@ -247,6 +255,7 @@ func (b *Broker) reconcileReleaseLocked(ctx context.Context, r *releaseRecord) e
 	return b.saveRelease(ctx, *r)
 }
 
+// cleanupReleaseTemp removes the verified staging file when recovery permits it.
 func cleanupReleaseTemp(staging *os.File, r releaseRecord) error {
 	var st unix.Stat_t
 	err := unix.Fstatat(int(staging.Fd()), r.TempName, &st, unix.AT_SYMLINK_NOFOLLOW)
@@ -270,6 +279,7 @@ func cleanupReleaseTemp(staging *os.File, r releaseRecord) error {
 	return nil
 }
 
+// finalizeRelease settles the release record and its resource reservations.
 func (b *Broker) finalizeRelease(ctx context.Context, r *releaseRecord, state string) error {
 	if r.terminal() {
 		return nil
@@ -301,24 +311,11 @@ func (b *Broker) finalizeRelease(ctx context.Context, r *releaseRecord, state st
 	return nil
 }
 
+// pruneReleases applies retention to finalized release history.
 func (b *Broker) pruneReleases(ctx context.Context, cutoff time.Time) error {
-	rows, err := b.db.QueryContext(ctx, "SELECT id FROM releases WHERE finalized_at>0 AND finalized_at<?", cutoff.Add(-30*24*time.Hour).UnixNano())
+	ids, err := b.queryIDs(ctx, "SELECT id FROM releases WHERE finalized_at>0 AND finalized_at<?", cutoff.Add(-30*24*time.Hour).UnixNano())
 	if err != nil {
-		return storageError()
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) != nil {
-			rows.Close()
-			return storageError()
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return storageError()
+		return err
 	}
 	for _, id := range ids {
 		r, err := readRelease(ctx, b.db, id)
@@ -328,6 +325,7 @@ func (b *Broker) pruneReleases(ctx context.Context, cutoff time.Time) error {
 		// Resolved histories go first, highest sequence first, so publicationAttempts keeps a contiguous 1..n prefix.
 		for _, table := range []string{"release_publication_attempts", "release_authorizations"} {
 			for removed := int64(100); removed == 100; {
+				// Prune bounded batches of the release's supporting records.
 				if err = b.maintenanceTx(ctx, 0, func(tx *sql.Tx) error {
 					result, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE release_id=? AND sequence IN (SELECT sequence FROM "+table+" WHERE release_id=? ORDER BY sequence DESC LIMIT 100)", id, id)
 					if err == nil {
@@ -339,6 +337,7 @@ func (b *Broker) pruneReleases(ctx context.Context, cutoff time.Time) error {
 				}
 			}
 		}
+		// Retain a tombstone while deleting the expired release record.
 		if err = b.maintenanceTx(ctx, 0, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO release_tombstones(key_hash,release_id,job_id,state) SELECT key_hash,id,job_id,state FROM releases WHERE id=?", id); err != nil {
 				return err

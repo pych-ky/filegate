@@ -25,6 +25,7 @@ var errInvalid = errors.New("UPDATE_BRIDGE_INVALID")
 
 type object = map[string]any
 
+// decode decodes one JSON value with the protocol checks.
 func decode(data []byte) (any, error) {
 	if !utf8.Valid(data) || !validEscapes(data) {
 		return nil, errInvalid
@@ -73,6 +74,7 @@ func validEscapes(data []byte) bool {
 	return true
 }
 
+// tokenValue reads the next JSON value with its nesting limit.
 func tokenValue(d *json.Decoder, depth int) (any, error) {
 	if depth > 64 {
 		return nil, errInvalid
@@ -126,6 +128,7 @@ func tokenValue(d *json.Decoder, depth int) (any, error) {
 	}
 }
 
+// encoded encodes the protocol message.
 func encoded(value any) ([]byte, error) {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -136,7 +139,10 @@ func encoded(value any) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// digest computes a SHA-256 digest.
 func digest(body []byte) string { sum := sha256.Sum256(body); return hex.EncodeToString(sum[:]) }
+
+// validDigest checks the SHA-256 text format.
 func validDigest(v any) bool {
 	s, ok := v.(string)
 	if !ok || len(s) != 64 {
@@ -145,6 +151,8 @@ func validDigest(v any) bool {
 	b, err := hex.DecodeString(s)
 	return err == nil && hex.EncodeToString(b) == s
 }
+
+// fields checks the exact set of object fields.
 func fields(m object, names string) bool {
 	keys := strings.Fields(names)
 	if len(m) != len(keys) {
@@ -157,6 +165,8 @@ func fields(m object, names string) bool {
 	}
 	return true
 }
+
+// integer checks that the numeric value is an integer in range.
 func integer(v any, min, max int64) bool {
 	n, ok := v.(json.Number)
 	if !ok {
@@ -165,9 +175,11 @@ func integer(v any, min, max int64) bool {
 	i, err := n.Int64()
 	return err == nil && i >= min && i <= max
 }
-func number(v any) int64        { n, _ := v.(json.Number); i, _ := n.Int64(); return i }
-func boolean(v any) bool        { _, ok := v.(bool); return ok }
-func array(v any, max int) bool { a, ok := v.([]any); return ok && len(a) <= max }
+
+// number converts the JSON numeric value.
+func number(v any) int64 { n, _ := v.(json.Number); i, _ := n.Int64(); return i }
+
+// oneOf matches the value against the allowed choices.
 func oneOf(v any, values ...string) bool {
 	s, ok := v.(string)
 	if !ok {
@@ -180,20 +192,27 @@ func oneOf(v any, values ...string) bool {
 	}
 	return false
 }
+
+// same compares values through their JSON encodings.
 func same(a, b any) bool {
 	left, e1 := encoded(a)
 	right, e2 := encoded(b)
 	return e1 == nil && e2 == nil && bytes.Equal(left, right)
 }
 
+// fileStat reads metadata from an open file.
 func fileStat(f *os.File) (unix.Stat_t, error) {
 	var s unix.Stat_t
 	err := unix.Fstat(int(f.Fd()), &s)
 	return s, err
 }
+
+// unchanged checks the file identity and content metadata for changes.
 func unchanged(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Mtim == b.Mtim
 }
+
+// openOwned returns an open regular file after validating the descriptor ownership and mode.
 func openOwned(path string, mode uint32) (*os.File, unix.Stat_t, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -207,6 +226,8 @@ func openOwned(path string, mode uint32) (*os.File, unix.Stat_t, error) {
 	}
 	return f, s, nil
 }
+
+// readControl reads and validates a bounded control record.
 func readControl(path string, limit int64) (any, []byte, error) {
 	f, before, err := openOwned(path, 0600)
 	if err != nil {
@@ -225,6 +246,7 @@ func readControl(path string, limit int64) (any, []byte, error) {
 	return v, body, err
 }
 
+// writeControl persists a control record and returns its digest.
 func writeControl(path string, value any) (string, error) {
 	body, err := encoded(value)
 	if err != nil {
@@ -248,17 +270,13 @@ func writeControl(path string, value any) (string, error) {
 	if err = os.Rename(path+".pending", path); err != nil {
 		return "", err
 	}
-	dirfd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", err
-	}
-	defer unix.Close(dirfd)
-	if err = unix.Fsync(dirfd); err != nil {
+	if err = syncDirectory(filepath.Dir(path)); err != nil {
 		return "", err
 	}
 	return digest(body), nil
 }
 
+// syncDirectory flushes the directory metadata.
 func syncDirectory(path string) error {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -267,15 +285,23 @@ func syncDirectory(path string) error {
 	defer unix.Close(fd)
 	return unix.Fsync(fd)
 }
+
+// sameIdentity compares the recorded identities and ownership fields.
 func sameIdentity(a, b unix.Stat_t) bool {
 	return unchanged(a, b) && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid && a.Nlink == b.Nlink && a.Ctim == b.Ctim
 }
+
+// statPath reads metadata without following the final link.
 func statPath(path string) (unix.Stat_t, error) {
 	var s unix.Stat_t
 	err := unix.Lstat(path, &s)
 	return s, err
 }
+
+// absent checks whether the path does not exist.
 func absent(path string) bool { _, err := os.Lstat(path); return errors.Is(err, os.ErrNotExist) }
+
+// canonical checks for an absolute path without symlink indirection.
 func canonical(path string) bool {
 	resolved, err := filepath.EvalSymlinks(path)
 	return err == nil && filepath.IsAbs(path) && resolved == path

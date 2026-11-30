@@ -1,3 +1,4 @@
+// Definition-update fixture execution and its resource limits.
 package update
 
 import (
@@ -156,6 +157,7 @@ func (s *Store) RunFixture(ctx context.Context, manifestPath, directory, id stri
 	return settled, err
 }
 
+// runtimeCapacity checks that the update has sufficient unreserved storage.
 func runtimeCapacity(path string, reserved int64) error {
 	var info unix.Statfs_t
 	if unix.Statfs(path, &info) != nil || info.Bsize <= 0 {
@@ -167,6 +169,7 @@ func runtimeCapacity(path string, reserved int64) error {
 	return nil
 }
 
+// executeRuntime runs the fixture helper under deadline and resource monitoring.
 func (s *Store) executeRuntime(ctx context.Context, manifestPath string, m RuntimeManifest, directory string, r runtimeRequest, lock *os.File, capacity func(int64) error) error {
 	cmd := exec.Command(m.Runner, "--manifest", manifestPath, "--request", filepath.Join(directory, "request.json"), "--out", filepath.Join(directory, "output"), "--startup-lock-fd", "3")
 	cmd.Dir, cmd.ExtraFiles, cmd.Stderr = m.Workspace, []*os.File{lock}, io.Discard
@@ -186,13 +189,17 @@ func (s *Store) executeRuntime(ctx context.Context, manifestPath string, m Runti
 	if err != nil {
 		return err
 	}
+	// Close the helper control pipe when a stop is requested.
 	stop := sync.OnceFunc(func() { input.Close() })
 	monitorContext, cancelMonitor := context.WithCancel(context.Background())
+	// Stop the helper when the continuous deadline expires.
 	monitored := s.Monitor(monitorContext, r.Attempt, func(string) { stop() })
+	// Cancel and join the deadline monitor on exit.
 	defer func() { cancelMonitor(); <-monitored }()
 	events := make(chan []byte, 8)
 	readDone := make(chan struct{})
 	defer close(readDone)
+	// Read bounded fixture events from the runner output.
 	go func() {
 		defer close(events)
 		scanner := bufio.NewScanner(output)
@@ -207,6 +214,7 @@ func (s *Store) executeRuntime(ctx context.Context, manifestPath string, m Runti
 		}
 	}()
 	wait := make(chan error, 1)
+	// Collect the runner exit independently of event reads.
 	go func() { wait <- cmd.Wait() }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

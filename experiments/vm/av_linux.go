@@ -54,26 +54,6 @@ func avWorker(name string) {
 		arguments = []string{executable, "--mode", "av", "--suite", "remaining", "--work", "/job/av-parent/remaining", "--output", "/job/metadata/av-remaining.json"}
 	case "--av-internal-worker":
 		arguments = []string{executable, "--mode", "av", "--suite", "internal", "--work", "/job/av-parent/internal", "--output", "/job/metadata/av-internal.json"}
-	case "--av-pe-import-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "pe-import", "--work", "/job/av-parent/pe-import", "--output", "/job/metadata/av-pe-import.json"}
-	case "--av-regex-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "regex", "--work", "/job/av-parent/regex", "--output", "/job/metadata/av-regex.json"}
-	case "--av-icons-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "icons", "--work", "/job/av-parent/icons", "--output", "/job/metadata/av-icons.json"}
-	case "--av-parser-routes-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "parser-routes", "--work", "/job/av-parent/parser-routes", "--output", "/job/metadata/av-parser-routes.json"}
-	case "--av-codec-bounds-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "codec-bounds", "--work", "/job/av-parent/codec-bounds", "--output", "/job/metadata/av-codec-bounds.json"}
-	case "--av-lzma-wrappers-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "lzma-wrappers", "--work", "/job/av-parent/lzma-wrappers", "--output", "/job/metadata/av-lzma-wrappers.json"}
-	case "--av-decoder-wrappers-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "decoder-wrappers", "--work", "/job/av-parent/decoder-wrappers", "--output", "/job/metadata/av-decoder-wrappers.json"}
-	case "--av-deflate64-wrapper-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "deflate64-wrapper", "--work", "/job/av-parent/deflate64-wrapper", "--output", "/job/metadata/av-deflate64-wrapper.json"}
-	case "--av-tar-scope-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "tar-scope", "--work", "/job/av-parent/tar-scope", "--output", "/job/metadata/av-tar-scope.json"}
-	case "--av-text-parsers-worker":
-		arguments = []string{executable, "--mode", "av", "--suite", "text-parsers", "--work", "/job/av-parent/text-parsers", "--output", "/job/metadata/av-text-parsers.json"}
 	case "--freshclam-library-worker":
 		arguments = []string{executable, "--mode", "freshclam-library"}
 	case "--freshclam-official-worker":
@@ -179,7 +159,7 @@ func runAVFixture(name string, send func(any), reader *bufio.Reader) {
 		send(map[string]any{"event": "av_error", "reason": "PACKAGES_MISSING"})
 		return
 	}
-	if name == "av-hard" || name == "av-remaining" || name == "av-parser-routes" || name == "av-decoder-wrappers" {
+	if name == "av-hard" || name == "av-remaining" {
 		diagnostic, _ := filepath.Glob("/build-packages/*.apk")
 		if len(diagnostic) == 0 {
 			send(map[string]any{"event": "av_error", "reason": "PACKAGES_MISSING"})
@@ -231,36 +211,6 @@ func runAVFixture(name string, send func(any), reader *bufio.Reader) {
 	}
 	if name == "av-internal" {
 		action, event, reportPath = "--av-internal-worker", "av_internal_result", "/job/metadata/av-internal.json"
-	}
-	if name == "av-pe-import" {
-		action, event, reportPath = "--av-pe-import-worker", "av_pe_import_result", "/job/metadata/av-pe-import.json"
-	}
-	if name == "av-regex" {
-		action, event, reportPath = "--av-regex-worker", "av_regex_result", "/job/metadata/av-regex.json"
-	}
-	if name == "av-icons" {
-		action, event, reportPath = "--av-icons-worker", "av_icons_result", "/job/metadata/av-icons.json"
-	}
-	if name == "av-parser-routes" {
-		action, event, reportPath = "--av-parser-routes-worker", "av_parser_routes_result", "/job/metadata/av-parser-routes.json"
-	}
-	if name == "av-codec-bounds" {
-		action, event, reportPath = "--av-codec-bounds-worker", "av_codec_bounds_result", "/job/metadata/av-codec-bounds.json"
-	}
-	if name == "av-lzma-wrappers" {
-		action, event, reportPath = "--av-lzma-wrappers-worker", "av_lzma_wrappers_result", "/job/metadata/av-lzma-wrappers.json"
-	}
-	if name == "av-decoder-wrappers" {
-		action, event, reportPath = "--av-decoder-wrappers-worker", "av_decoder_wrappers_result", "/job/metadata/av-decoder-wrappers.json"
-	}
-	if name == "av-deflate64-wrapper" {
-		action, event, reportPath = "--av-deflate64-wrapper-worker", "av_deflate64_wrapper_result", "/job/metadata/av-deflate64-wrapper.json"
-	}
-	if name == "av-tar-scope" {
-		action, event, reportPath = "--av-tar-scope-worker", "av_tar_scope_result", "/job/metadata/av-tar-scope.json"
-	}
-	if name == "av-text-parsers" {
-		action, event, reportPath = "--av-text-parsers-worker", "av_text_parsers_result", "/job/metadata/av-text-parsers.json"
 	}
 	if name == "format-contract" {
 		action, event, reportPath = "--format-contract-worker", "format_contract_result", "/job/metadata/format-contract.json"

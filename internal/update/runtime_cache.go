@@ -1,3 +1,4 @@
+// Selection, validation and retention pins for definition caches.
 package update
 
 import (
@@ -38,6 +39,7 @@ func snapshotDefinitionCache(tx *sql.Tx, id string, control Control) error {
 	return err
 }
 
+// loadDefinitionCache reads the stored cache binding for the update attempt.
 func loadDefinitionCache(q interface {
 	QueryRow(string, ...any) *sql.Row
 }, id string) (*ScanDefinition, error) {
@@ -65,6 +67,7 @@ func loadDefinitionCache(q interface {
 	return cache, nil
 }
 
+// currentDefinitionCache checks that a cached generation still refers to its approved image.
 func currentDefinitionCache(cache *ScanDefinition, directory string, attempt Attempt) error {
 	if cache == nil {
 		return nil
@@ -77,6 +80,7 @@ func currentDefinitionCache(cache *ScanDefinition, directory string, attempt Att
 	return candidateIdentity(context.Background(), path, cache.Image)
 }
 
+// validateDefinitionCacheRequest matches the request's cache fields to the persisted attempt state.
 func (s *Store) validateDefinitionCacheRequest(body []byte, request normalRuntimeRequest) error {
 	cache, cacheErr := loadDefinitionCache(s.db, request.AttemptID)
 	var fields map[string]json.RawMessage
@@ -94,6 +98,7 @@ func (s *Store) validateDefinitionCacheRequest(body []byte, request normalRuntim
 	return nil
 }
 
+// pinDefinitionCaches protects definition generations still referenced by incomplete updates.
 func pinDefinitionCaches(tx *sql.Tx, all []retainedUpdate, pins map[string]bool) error {
 	for _, runtime := range all {
 		cache, err := loadDefinitionCache(tx, runtime.attempt.ID)

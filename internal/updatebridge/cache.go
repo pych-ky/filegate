@@ -1,3 +1,4 @@
+// Validation of the cached definitions advertised for an update.
 package updatebridge
 
 import (
@@ -12,6 +13,7 @@ import (
 
 var cacheBoot = regexp.MustCompile(`^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
 
+// definitionCache checks the cache described by the update request.
 func definitionCache(value any, dataDirectory string, manifest, attempt object) bool {
 	if value == nil {
 		return true
@@ -105,6 +107,7 @@ func definitionCache(value any, dataDirectory string, manifest, attempt object) 
 		info.Ctim.Nano() == number(image["changed_ns"]) && unix.Lstat(path, &named) == nil && sameIdentity(info, named)
 }
 
+// cachePreflight checks the cache information in the guest's preflight response.
 func cachePreflight(ready object, cache any) bool {
 	if cache == nil {
 		_, exists := ready["definition_profile_sha256"]

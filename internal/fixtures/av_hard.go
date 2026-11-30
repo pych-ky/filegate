@@ -1,3 +1,4 @@
+// Extended AV fixture observations and reports.
 package fixtures
 
 import (
@@ -96,6 +97,8 @@ func avHardInputs() (map[string][]byte, error) {
 	inputs["mail-similarity.eml"] = bytes.Join([][]byte{[]byte("From: synthetic@example.invalid\nTo: synthetic@example.invalid\nContent-Type: "), bytes.Repeat([]byte{'x'}, 60), []byte("/plain\n\nA\n")}, nil)
 	return inputs, nil
 }
+
+// avHardDiagnostics lists diagnostic fields recognized in the extended fixture report.
 func avHardDiagnostics() map[string]string {
 	diagnostics := map[string]string{"xml-local-recursion": "reached msxml json recursion limit", "xml-text-size": "Text node too long", "xml-name-size": "Name too long", "xml-element-depth": "Excessive depth", "xml-entity-depth": "Maximum entity nesting depth exceeded", "xml-entity-amplification": "Maximum entity amplification factor exceeded", "xml-lookup-size": "Buffer size limit exceeded", "pdf-filter-count": "detected 64 applied filters", "signed-bytecode-timeout": "Bytecode run timed out in interpreter after", "trusted-bytecode": "Loading trusted bytecode", "ordinary-error": "LibClamAV Error:", "zip-overlap-count": "Heuristics.Zip.OverlappingFiles", "mail-similarity-pattern": "Unknown MIME type: `", "xml-dictionary": "Memory allocation failed", "xml-observer-loaded": "FILEGATE_XML_OBSERVER loaded=21309", "xml-observer-unclassified": "FILEGATE_XML_OBSERVER failure=unclassified "}
 	for _, id := range []string{"xml-text-size", "xml-name-size", "xml-element-depth", "xml-entity-depth", "xml-entity-amplification", "xml-lookup-size", "xml-parser-memory", "xml-name-size-followup", "xml-dictionary"} {

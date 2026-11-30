@@ -1,3 +1,4 @@
+// Verify the VM preparation contract with local fixtures.
 package verification
 
 import (
@@ -50,6 +51,7 @@ func main() {
 }
 `
 
+// vmProofName generates a random name for a verification artifact.
 func vmProofName(prefix string) string {
 	value := make([]byte, 16)
 	_, err := rand.Read(value)
@@ -57,6 +59,7 @@ func vmProofName(prefix string) string {
 	return filepath.Join("/private/tmp", prefix+hex.EncodeToString(value))
 }
 
+// runVMPrepareContract verifies preparation against the fixture runtime contract.
 func runVMPrepareContract(h *Harness) {
 	workspace := filepath.Join(h.Out, "prepare-workspace")
 	Must(os.MkdirAll(filepath.Join(workspace, ".build"), 0700))
@@ -76,12 +79,14 @@ func runVMPrepareContract(h *Harness) {
 	h.Record["contract_changes"] = []string{"canonical /private/tmp paths are required; /tmp alias is refused", "a missing build receipt stops valid directories before dependencies and allocation", "proof-only main exposes typed errors; the hostvm preparation implementation is unchanged"}
 
 	created := []string{}
+	// Create an isolated preparation directory.
 	directory := func(prefix string) string {
 		path := vmProofName(prefix)
 		Must(os.Mkdir(path, 0700))
 		created = append(created, path)
 		return path
 	}
+	// Write a new preparation fixture file.
 	file := func(path string, body []byte) {
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		Must(err)
@@ -136,6 +141,7 @@ func runVMPrepareContract(h *Harness) {
 		err := command.Start()
 		Must(err)
 		done := make(chan error, 1)
+		// Collect the proof command exit status.
 		go func() { done <- command.Wait() }()
 		code := 0
 		select {
@@ -171,4 +177,5 @@ func runVMPrepareContract(h *Harness) {
 	h.Record["owned_fixture_paths_removed"] = true
 }
 
+// init registers the VM preparation contract suite.
 func init() { Register("prepare-contract", runVMPrepareContract) }

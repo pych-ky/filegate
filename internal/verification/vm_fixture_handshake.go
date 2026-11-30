@@ -1,3 +1,4 @@
+// Verify the VM fixture bridge handshake.
 package verification
 
 import (
@@ -14,6 +15,7 @@ import (
 	"time"
 )
 
+// vmHandshakeReady builds the expected guest readiness report.
 func vmHandshakeReady() Object {
 	mounts := []string{}
 	for index, entry := range []struct{ path, kind string }{{"/", "overlay"}, {"/.base", "ext4"}, {"/.definitions", "ext4"}, {"/.work", "ext4"}, {"/job", "ext4"}, {"/dev", "devtmpfs"}, {"/proc", "proc"}, {"/sys", "sysfs"}, {"/dev/shm", "tmpfs"}} {
@@ -33,6 +35,7 @@ func vmHandshakeReady() Object {
 	return Object{"event": "ready", "blocks": Object{"vda": Object{"sectors": "2097152", "read_only": "1"}, "vdb": Object{"sectors": "32768", "read_only": "1"}, "vdc": Object{"sectors": "8388608", "read_only": "0"}}, "net_devices": []string{"/sys/class/net/lo"}, "loopback_up": true, "mountinfo": strings.Join(mounts, "\n")}
 }
 
+// vmHandshakeCase runs and record a single fixture bridge handshake case.
 func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object {
 	run := filepath.Join(h.Temporary, fmt.Sprintf("handshake-%d", index))
 	Must(os.Mkdir(run, 0700))
@@ -60,6 +63,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 	command.Stderr = &stderr
 	Must(command.Start())
 	finished := false
+	// Reap the owned bridge process if the case fails early.
 	defer func() {
 		if !finished {
 			_ = command.Process.Kill()
@@ -74,6 +78,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 	relay := bufio.NewReader(stdout)
 	frames, relays := []Object{}, []Object{}
 	var sent bytes.Buffer
+	// Send one fixture frame and record its metadata.
 	send := func(value Object) {
 		body := append(Encoded(value), '\n')
 		frames = append(frames, Object{"event": value["event"], "bytes": len(body), "sha256": Digest(body)})
@@ -82,6 +87,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 		_, err = connection.Write(body)
 		Must(err)
 	}
+	// Read and validate one relayed frame.
 	readRelay := func() Object {
 		body, err := relay.ReadBytes('\n')
 		Must(err)
@@ -106,6 +112,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 	var initialSidecar Object
 	pending := filepath.Join(run, "fixture-observation.json.pending")
 	if kind == "watchdog_death_hold" {
+		// Check whether the relay has any additional input.
 		noInput := func() bool {
 			Must(connection.SetReadDeadline(time.Now().Add(150 * time.Millisecond)))
 			one := make([]byte, 1)
@@ -167,6 +174,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 	_ = connection.CloseWrite()
 	Must(stdin.Close())
 	remaining := make(chan []byte, 1)
+	// Read the rest of the relay output within the size limit.
 	go func() { body, _ := io.ReadAll(io.LimitReader(relay, (1<<20)+1)); remaining <- body }()
 	output := <-remaining
 	err = command.Wait()
@@ -215,6 +223,7 @@ func vmHandshakeCase(h *Harness, index int, kind string, contract Object) Object
 	return row
 }
 
+// runVMFixtureHandshake verifies the built fixture bridge against the saved contract.
 func runVMFixtureHandshake(h *Harness) {
 	h.Check("actual_go_helper_required", filepath.Base(h.Binary) == "filegate-bridge" && filepath.Base(filepath.Dir(h.Binary)) == ".build")
 	catalogPath := filepath.Join(filepath.Dir(filepath.Dir(h.Binary)), "fixtures.json")
@@ -243,4 +252,5 @@ func runVMFixtureHandshake(h *Harness) {
 	h.Record["unproven"] = []string{"guest blocks each operation until ACK in actual ARM64 VM", "missing native readiness ACK", "invalid nonworkspace hold frames", "actual 300-second hold timeout and stream budget exhaustion", "actual LaunchAgent watchdog death cleanup"}
 }
 
+// init registers the fixture handshake suite.
 func init() { Register("fixture-handshake", runVMFixtureHandshake) }

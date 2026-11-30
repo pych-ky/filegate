@@ -1,3 +1,4 @@
+// Private directories, safe input access and capacity checks.
 package broker
 
 import (
@@ -9,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// privateDirectory creates or validates a private directory owned by the service user.
 func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return storageError()
@@ -23,6 +25,8 @@ func privateDirectory(path string) error {
 	}
 	return nil
 }
+
+// openPrivate opens an owner-held regular file without following its final symlink.
 func openPrivate(path string, flags int, perm os.FileMode) (*os.File, error) {
 	fd, err := unix.Open(path, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, uint32(perm))
 	if err != nil {
@@ -36,6 +40,8 @@ func openPrivate(path string, flags int, perm os.FileMode) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// openLocal opens a requested input beneath its registered root.
 func (b *Broker) openLocal(r Request) (*os.File, error) {
 	root, ok := b.config.InputRoots[r.RootID]
 	if !ok {
@@ -71,6 +77,8 @@ func (b *Broker) openLocal(r Request) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// syncDirectory flushes changes to a directory entry.
 func syncDirectory(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -83,6 +91,8 @@ func syncDirectory(path string) error {
 	}
 	return closeErr
 }
+
+// checkFree requires sufficient free bytes for the requested operation.
 func checkFree(path string, remaining int64) error {
 	var st unix.Statfs_t
 	if unix.Statfs(path, &st) != nil {

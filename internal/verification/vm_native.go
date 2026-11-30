@@ -1,3 +1,4 @@
+// Verify cleanup after synthetic native runtime interruption.
 package verification
 
 import (
@@ -13,7 +14,10 @@ import (
 
 var vmNativeCases = []string{"intent", "control-directory", "config-partial", "bootstrap-owner-before", "bootstrap-owner-after", "bootstrap-complete", "native-start", "monitor-ready", "record-copy", "results-pending", "watchdog-death", "pre-guardian-death", "unknown-control", "bootstrap-dispatch", "bootstrap-dispatch-unknown", "bootstrap-dispatch-absent"}
 
+// init registers the native crash suite.
 func init() { Register("native-crash", runVMNativeCrash) }
+
+// vmRemovePreexecDirectories cleans up recorded fixture directories after the service stops.
 func vmRemovePreexecDirectories(h *Harness, out string, marker Object) {
 	h.Check("preexec_fixture_removal_service_stopped", h.Process == nil && strings.HasPrefix(Str(marker, "mode"), "bootstrap-dispatch"))
 	owner, err := hostvm.ReadOwnership(filepath.Join(out, "native-bootstrap-dispatched.json"))
@@ -78,6 +82,8 @@ func vmRemovePreexecDirectories(h *Harness, out string, marker Object) {
 	}
 	WriteJSON(filepath.Join(h.Out, Str(marker, "mode")+"-fixture-directory-removal.json"), Object{"fixture_only": true, "real_os_restart": false, "before_exec_owner_verified_exited": true, "native_never_started": true, "removed": removed})
 }
+
+// runVMNativeCrash verifies native crash recovery with isolated runtime state.
 func runVMNativeCrash(h *Harness) {
 	base := newVMSuite(h)
 	normal, workspace, runner := h.Binary, h.Workspace, h.Runner

@@ -1,9 +1,7 @@
+// Verify release recovery before publication.
 package verification
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +31,7 @@ type releasePrepublishExtra struct {
 	PreservedDestinations []releaseReplayDestination `json:"preserved_destinations"`
 }
 
+// releasePrepublishPreserved records the earlier jobs, releases, and output directories to preserve.
 func releasePrepublishPreserved(h *Harness, extra releasePrepublishExtra) Object {
 	jobs, releases, directories := Object{}, Object{}, Object{}
 	for _, id := range extra.PreviousJobs {
@@ -47,6 +46,7 @@ func releasePrepublishPreserved(h *Harness, extra releasePrepublishExtra) Object
 	return Object{"jobs": jobs, "releases": releases, "directories": directories}
 }
 
+// runReleasePrepublish verifies prepublication recovery using the reviewed plan.
 func runReleasePrepublish(h *Harness) {
 	Must(os.Unsetenv(releaseBoundaryMarker))
 	Must(os.Unsetenv(releasePrepublishMarker))
@@ -58,15 +58,8 @@ func runReleasePrepublish(h *Harness) {
 	h.Record["formal_state_used"] = false
 	plan, receipt := releaseStopPlanChecks(h, releasePrepublishSpec)
 	h.Check("prepublish_extra_plan_supplied", h.Inputs != "")
-	body := deliveryRead(h.Inputs, 65536)
 	var extra releasePrepublishExtra
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	Must(decoder.Decode(&extra))
-	if decoder.Decode(new(any)) != io.EOF {
-		panic(Failure{"RELEASE_PREPUBLISH_PLAN_TRAILING_DATA"})
-	}
-	h.Record["extra_plan_sha256"] = Digest(body)
+	h.Record["extra_plan_sha256"] = readVerificationPlan(h.Inputs, &extra, "RELEASE_PREPUBLISH_PLAN_TRAILING_DATA")
 	state := filepath.Dir(plan.DataDirectory)
 	scoped := extra.Schema == 1 && extra.Kind == "filegate-release-prepublish-extra" && extra.MainPlanSHA256 == Str(h.Record, "plan_sha256") && len(extra.PreviousJobs) > 0 && len(extra.PreservedReleases) > 0 && len(extra.PreservedDestinations) > 0 && filepath.Dir(plan.Destination.Path) == state
 	for _, id := range extra.PreviousJobs {
@@ -91,6 +84,7 @@ func runReleasePrepublish(h *Harness) {
 	Must(err)
 	h.StopTimeout = releaseBoundaryStopTimeout
 	pid := 0
+	// Capture retained state when a prepublication check fails.
 	defer func() {
 		if failure := recover(); failure != nil {
 			h.Record["failure_state"] = releaseBoundaryFailureState(h, plan, runtime.State, pid)
@@ -103,12 +97,7 @@ func runReleasePrepublish(h *Harness) {
 	h.Data, h.InputDirectory = plan.DataDirectory, plan.InputRoot
 	h.Socket = filepath.Join(h.Data, "filegate.sock")
 	h.Check("dedicated_state_registration", Exists(filepath.Join(h.Data, "state.sqlite")) && plan.Registration.Path == filepath.Join(h.Data, "update-runtime.json"))
-	roots := h.Query("SELECT CAST(value AS TEXT) FROM config WHERE name='input_roots'")
-	recorded := ""
-	if len(roots) == 1 {
-		recorded, _ = roots[0][0].(string)
-	}
-	h.Check("recorded_input_roots", recorded != "" && Equal(Decode([]byte(recorded)), Object{"alias": plan.InputRoot, "fixture": plan.InputRoot}))
+	checkReleaseInputRoots(h, plan.InputRoot)
 	before := deliveryRowSnapshot(h)
 	h.Check("dedicated_state_has_no_inflight_work", Int(before, "reservations", "count") == 0 && Int(before, "scan_queue", "count") == 0 && Int(before, "resource_pins", "count") == 0 && Int(before, "release_reservations", "count") == 0)
 	control := Map(SnapshotUpdate(filepath.Join(h.Data, "state.sqlite"), true, false), "control")
@@ -116,8 +105,7 @@ func runReleasePrepublish(h *Harness) {
 	definition := deliveryAdoption(h, control, Decode(deliveryRead(plan.Registration.Path, 1<<20)))
 	now, err := updatecontrol.ReadClock()
 	Must(err)
-	confirmed := Map(definition, "confirmed")
-	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == extra.DefinitionUpdateID && Int(definition, "generation") == extra.DefinitionGeneration && now.Boot == Str(confirmed, "boot") && now.UTC >= Int(confirmed, "utc") && now.UTC-Int(confirmed, "utc") <= 85800 && now.ContinuousNS >= uint64(Int(confirmed, "continuous_ns")) && now.ContinuousNS-uint64(Int(confirmed, "continuous_ns")) <= 85800000000000)
+	h.Check("fresh_same_definition_no_update", Str(definition, "update_id") == extra.DefinitionUpdateID && Int(definition, "generation") == extra.DefinitionGeneration && deliveryDefinitionFresh(definition, now))
 	if !Exists(plan.Destination.Path) {
 		Must(os.Mkdir(plan.Destination.Path, 0700))
 	}

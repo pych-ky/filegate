@@ -1,3 +1,4 @@
+// Metadata entry for submissions.
 package main
 
 import (
@@ -7,10 +8,19 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"filegate.local/filegate/internal/api"
 )
 
+type intakeMetadata struct {
+	Source       string  `json:"source"`
+	Key          string  `json:"idempotency_key"`
+	ExpectedType *string `json:"expected_type,omitempty"`
+	ExpectedHash *string `json:"expected_sha256,omitempty"`
+}
+
 // A separate descriptor keeps names and URLs out of argv without consuming upload bytes.
-func metadataArguments(ctx context.Context, args []string) ([]string, bool, error) {
+func readMetadata(ctx context.Context, args []string) (*intakeMetadata, error) {
 	found := false
 	for _, value := range args {
 		if value == "--" {
@@ -18,55 +28,55 @@ func metadataArguments(ctx context.Context, args []string) ([]string, bool, erro
 		}
 		if value == "--metadata-fd" || strings.HasPrefix(value, "--metadata-fd=") {
 			found = true
+			break
 		}
 	}
 	if !found {
-		return args, false, nil
+		return nil, nil
 	}
 	invalid := errors.New("INVALID_ARGUMENT")
 	if len(args) != 4 || args[0] != "submit" || args[2] != "--metadata-fd" ||
 		(args[1] != "file" && args[1] != "url" && args[1] != "upload") {
-		return nil, false, invalid
+		return nil, invalid
 	}
 	fd, err := strconv.Atoi(args[3])
 	if err != nil || fd < 0 || fd > 1024 || fd == 1 || fd == 2 || (fd == 0 && args[1] == "upload") {
-		return nil, false, invalid
+		return nil, invalid
 	}
 	input := os.NewFile(uintptr(fd), "metadata")
 	if input == nil {
-		return nil, false, invalid
+		return nil, invalid
 	}
 	defer input.Close()
+	body, err := readClientInput(ctx, input, 16<<10)
+	if errors.Is(err, errInputInterrupted) {
+		return nil, err
+	}
+	var metadata intakeMetadata
+	if err != nil || len(body) > 16<<10 || api.DecodeObject(body, &metadata) != nil || metadata.Source == "" || metadata.Key == "" {
+		return nil, invalid
+	}
+	return &metadata, nil
+}
+
+var errInputInterrupted = errors.New("INPUT_INTERRUPTED")
+
+// readClientInput reads through one byte past the limit.
+func readClientInput(ctx context.Context, input io.ReadCloser, maximum int64) ([]byte, error) {
 	type result struct {
 		body []byte
 		err  error
 	}
 	received := make(chan result, 1)
+	// Read ahead while the caller watches for cancellation.
 	go func() {
-		body, err := io.ReadAll(io.LimitReader(input, (16<<10)+1))
+		body, err := io.ReadAll(io.LimitReader(input, maximum+1))
 		received <- result{body, err}
 	}()
-	var value result
 	select {
 	case <-ctx.Done():
-		return nil, false, errors.New("INPUT_INTERRUPTED")
-	case value = <-received:
+		return nil, errInputInterrupted
+	case value := <-received:
+		return value.body, value.err
 	}
-	var metadata struct {
-		Source       string  `json:"source"`
-		Key          string  `json:"idempotency_key"`
-		ExpectedType *string `json:"expected_type,omitempty"`
-		ExpectedHash *string `json:"expected_sha256,omitempty"`
-	}
-	if value.err != nil || len(value.body) > 16<<10 || strictDecode(value.body, &metadata) != nil || metadata.Source == "" || metadata.Key == "" {
-		return nil, false, invalid
-	}
-	resultArgs := []string{"submit", "--idempotency-key", metadata.Key}
-	if metadata.ExpectedType != nil {
-		resultArgs = append(resultArgs, "--expected-type", *metadata.ExpectedType)
-	}
-	if metadata.ExpectedHash != nil {
-		resultArgs = append(resultArgs, "--expected-sha256", *metadata.ExpectedHash)
-	}
-	return append(resultArgs, "--", args[1], metadata.Source), true, nil
 }

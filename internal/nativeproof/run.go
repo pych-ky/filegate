@@ -1,3 +1,4 @@
+// Command dispatch and locking for native watchdog qualification.
 package nativeproof
 
 import (
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Run dispatches a native proof command.
 func Run(ctx context.Context, args []string) (int, error) {
 	if len(args) == 0 {
 		return 2, failure("NATIVE_PROOF_COMMAND_REQUIRED")
@@ -59,6 +61,7 @@ func Run(ctx context.Context, args []string) (int, error) {
 	return dispatch(ctx, *repo, *build, *out, command == "recover", *fault)
 }
 
+// emit writes an encoded proof result.
 func emit(value object) {
 	body, err := hostvm.Encoded(value)
 	if err == nil {
@@ -66,6 +69,7 @@ func emit(value object) {
 	}
 }
 
+// slotBinding checks the ownership record for the shared slot.
 func slotBinding(r *hostvm.Runtime, out string) error {
 	owner, _, err := hostvm.Read(filepath.Join(out, "global-slot-owner.json"), hostvm.ControlLimit)
 	if err != nil {
@@ -84,6 +88,7 @@ func slotBinding(r *hostvm.Runtime, out string) error {
 	return nil
 }
 
+// dispatch dispatches the requested qualification or recovery operation.
 func dispatch(ctx context.Context, repo, build, out string, recover bool, fault string) (int, error) {
 	r, _, err := buildBinding(repo, build)
 	if err != nil {
@@ -148,6 +153,7 @@ func dispatch(ctx context.Context, repo, build, out string, recover bool, fault 
 	}
 	done := make(chan struct{})
 	defer close(done)
+	// Forward cancellation while the proof command runs.
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -165,6 +171,7 @@ func dispatch(ctx context.Context, repo, build, out string, recover bool, fault 
 	return 2, err
 }
 
+// locked performs the selected operation under the proof lock.
 func locked(ctx context.Context, repo, build, out string, recover bool, fault string) (int, error) {
 	r, receipt, err := buildBinding(repo, build)
 	if err != nil {

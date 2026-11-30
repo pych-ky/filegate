@@ -1,3 +1,4 @@
+// Checked input corpus for format fixtures.
 package fixtures
 
 import (
@@ -31,12 +32,14 @@ type corpusManifest struct {
 	Profiles          map[string]string     `json:"profiles_sha256"`
 }
 
+// corpusPath checks the requested corpus path.
 func corpusPath(name string) bool {
 	return filepath.IsLocal(name) && filepath.ToSlash(filepath.Clean(name)) == name &&
 		!strings.HasSuffix(name, ".py") && (strings.HasPrefix(name, "inputs/") ||
 		name == "fixture-manifest.json" || name == "image-manifest.json" || name == "ooxml-manifest.json")
 }
 
+// readOwned reads a fixture file with its ownership checks.
 func readOwned(path string, limit int64, readonly bool) ([]byte, unix.Stat_t, error) {
 	var before, after, named unix.Stat_t
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
@@ -58,6 +61,7 @@ func readOwned(path string, limit int64, readonly bool) ([]byte, unix.Stat_t, er
 	return body, before, nil
 }
 
+// ExtractCorpus extracts the verified corpus into the work directory.
 func ExtractCorpus(archive, manifest, target string, readonly bool) (*corpusManifest, error) {
 	body, _, err := readOwned(manifest, 1<<20, readonly)
 	var spec corpusManifest
@@ -137,6 +141,7 @@ type formatCase struct {
 	Expected map[string]any `json:"expected"`
 }
 
+// readCases reads the saved cases for a fixture run.
 func readCases(path string) ([]formatCase, []formatCase, error) {
 	body, err := os.ReadFile(path)
 	var value struct {

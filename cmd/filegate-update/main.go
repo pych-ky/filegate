@@ -1,3 +1,4 @@
+// Host command for running the update VM.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// main dispatches the gate protocol or runs the update host.
 func main() {
 	unix.Umask(0077)
 	if handled, code := hostvm.GateMain(os.Args[1:]); handled {

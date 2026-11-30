@@ -1,3 +1,4 @@
+// Execution, cancellation and diagnostics for definition updates.
 package broker
 
 import (
@@ -15,6 +16,7 @@ type updateRun struct {
 	done   chan struct{}
 }
 
+// startUpdateLocked checks admission and starts a definition update under the broker lock.
 func (b *Broker) startUpdateLocked(now updatecontrol.Clock) (string, error) {
 	u := b.updates
 	if u.runtime == nil {
@@ -67,10 +69,12 @@ func (b *Broker) startUpdateLocked(now updatecontrol.Clock) (string, error) {
 	return id, nil
 }
 
+// executeUpdate runs and settles the active definition update.
 func (b *Broker) executeUpdate(ctx context.Context, run *updateRun) {
 	defer close(run.done)
 	defer run.cancel(nil)
 	u := b.updates
+	// Check the current broker budget while the definition update writes files.
 	capacity := func(written int64) error {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -147,6 +151,7 @@ func (b *Broker) executeUpdate(ctx context.Context, run *updateRun) {
 	b.wakeScan()
 }
 
+// stopUpdateRun requests a stop and waits for the update run to settle.
 func (b *Broker) stopUpdateRun() error {
 	b.mu.Lock()
 	run := b.updates.active
@@ -164,6 +169,7 @@ func (b *Broker) stopUpdateRun() error {
 	return nil
 }
 
+// updateFailureReason maps update errors to stable broker reason codes.
 func updateFailureReason(err error) string {
 	var updateErr updatecontrol.Error
 	if errors.As(err, &updateErr) {

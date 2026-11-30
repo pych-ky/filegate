@@ -1,3 +1,4 @@
+// Source and image replacement rules for an inspector-only build.
 package buildtools
 
 import (

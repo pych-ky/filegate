@@ -1,3 +1,4 @@
+// Private local installation of a hash-verified FileGate binary.
 package localinstall
 
 import (
@@ -22,6 +23,7 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // The accepted product digest is fixed when building the installer.
 var acceptedBinarySHA256 string
 
+// stage3Completed binds the acceptance flag to the approved product digest.
 func stage3Completed(expected string) bool {
 	return acceptance.Stage3Completed && expected == acceptedBinarySHA256
 }
@@ -44,8 +46,10 @@ type manifest struct {
 
 type installError string
 
+// Error returns the installer failure code.
 func (e installError) Error() string { return string(e) }
 
+// ErrorCode returns the public code for an installer failure.
 func ErrorCode(err error) string {
 	var known installError
 	if errors.As(err, &known) {
@@ -54,6 +58,7 @@ func ErrorCode(err error) string {
 	return "LOCAL_INSTALL_FAILED"
 }
 
+// openAt opens a child path without following links.
 func openAt(directory int, name string, flags int, mode uint32) (*os.File, error) {
 	fd, err := unix.Openat(directory, name, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, mode)
 	if err != nil {
@@ -62,6 +67,7 @@ func openAt(directory int, name string, flags int, mode uint32) (*os.File, error
 	return os.NewFile(uintptr(fd), name), nil
 }
 
+// privateAt opens a directory owned by the current user with private permissions.
 func privateAt(directory int, name string) (*os.File, error) {
 	file, err := openAt(directory, name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
@@ -75,6 +81,7 @@ func privateAt(directory int, name string) (*os.File, error) {
 	return file, nil
 }
 
+// makePrivateAt creates or reopens a private installation directory.
 func makePrivateAt(directory *os.File, name string) (*os.File, error) {
 	err := unix.Mkdirat(int(directory.Fd()), name, 0700)
 	if err != nil && !errors.Is(err, unix.EEXIST) {
@@ -88,6 +95,7 @@ func makePrivateAt(directory *os.File, name string) (*os.File, error) {
 	return privateAt(int(directory.Fd()), name)
 }
 
+// regular checks that the descriptor refers to a regular file.
 func regular(file *os.File) (unix.Stat_t, error) {
 	var info unix.Stat_t
 	if unix.Fstat(int(file.Fd()), &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || info.Size < 0 {
@@ -96,10 +104,12 @@ func regular(file *os.File) (unix.Stat_t, error) {
 	return info, nil
 }
 
+// sameFile compares file identity and metadata used to detect modification.
 func sameFile(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode == b.Mode && a.Nlink == b.Nlink && a.Uid == b.Uid && a.Gid == b.Gid && a.Size == b.Size && a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
 
+// hashFile reads the expected bytes and rechecks the source metadata.
 func hashFile(file *os.File, before unix.Stat_t) (string, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
@@ -115,6 +125,7 @@ func hashFile(file *os.File, before unix.Stat_t) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// manifestFields checks for the exact set of unique non-null manifest fields.
 func manifestFields(body []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	first, err := decoder.Token()
@@ -144,6 +155,7 @@ func manifestFields(body []byte) bool {
 	return err == nil && last == json.Delim('}') && len(seen) == 4 && decoder.Decode(&extra) == io.EOF
 }
 
+// validateVersion checks the installed binary and its manifest.
 func validateVersion(versions *os.File, expected string, newTarget bool) error {
 	directory, err := privateAt(int(versions.Fd()), expected)
 	if err != nil {
@@ -189,6 +201,7 @@ func validateVersion(versions *os.File, expected string, newTarget bool) error {
 	return nil
 }
 
+// openParent checks the destination path and opens the installation parent.
 func openParent(prefix string) (*os.File, string, error) {
 	abs, err := filepath.Abs(prefix)
 	if err != nil {
@@ -235,6 +248,7 @@ func openParent(prefix string) (*os.File, string, error) {
 	return directory, filepath.Base(canonical), nil
 }
 
+// randomName creates a random staging name with the supplied prefix.
 func randomName(prefix string) (string, error) {
 	var value [16]byte
 	if _, err := rand.Read(value[:]); err != nil {
@@ -243,6 +257,7 @@ func randomName(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(value[:]), nil
 }
 
+// stageVersion writes and verifies a version before publishing its directory.
 func stageVersion(source, versions *os.File, original unix.Stat_t, expected string) (err error) {
 	name, err := randomName(".install-")
 	if err != nil {
@@ -262,6 +277,7 @@ func stageVersion(source, versions *os.File, original unix.Stat_t, expected stri
 		return err
 	}
 	created := map[string]unix.Stat_t{}
+	// Remove this staging directory only if publication did not complete.
 	defer func() {
 		if published {
 			return
@@ -374,6 +390,7 @@ func stageVersion(source, versions *os.File, original unix.Stat_t, expected stri
 	return versions.Sync()
 }
 
+// Install verifies the source and atomically selects the installed version.
 func Install(source, prefix, expected string) (Result, error) {
 	var result Result
 	if !digestPattern.MatchString(expected) {

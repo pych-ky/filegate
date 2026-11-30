@@ -1,3 +1,4 @@
+// Validation of scan requests, progress and final reports.
 package vmbridge
 
 import (
@@ -13,6 +14,7 @@ var (
 	attemptID = regexp.MustCompile(`^attempt_[0-9a-f]{32}$`)
 )
 
+// request reads the request bound to the expected digest.
 func request(path, expected string) (object, error) {
 	v, body, err := readControl(path, requestLimit)
 	if err != nil || !validDigest(expected) || digest(body) != expected {
@@ -50,6 +52,7 @@ func request(path, expected string) (object, error) {
 	return m, nil
 }
 
+// progress validates a scan progress message.
 func progress(value any) (object, error) {
 	m, ok := value.(object)
 	if !ok || !fields(m, "schema_version sequence stage manifest_complete format_target_count format_completed_count av_input_count av_normal_result_count") || !integer(m["schema_version"], 1, 1) || !integer(m["sequence"], 1, 3) || !boolean(m["manifest_complete"]) {
@@ -74,6 +77,7 @@ func progress(value any) (object, error) {
 	return m, nil
 }
 
+// report checks the final report against the request.
 func report(m, req object) error {
 	if !fields(m, "schema_version event job_id attempt_id policy_digest input worker_uid report_complete manifest_complete av_process_status av_result result av") || !integer(m["schema_version"], 2, 2) || m["event"] != "product_result" || !integer(m["worker_uid"], 65534, 65534) || m["report_complete"] != true || !boolean(m["manifest_complete"]) || !oneOf(m["av_process_status"], "not_started", "completed", "failed", "timed_out") || !oneOf(m["av_result"], "inconclusive", "clean", "detected") || m["job_id"] != req["job_id"] || m["attempt_id"] != req["attempt_id"] || m["policy_digest"] != req["policy_digest"] || !same(m["input"], object{"sha256": req["expected_sha256"], "byte_size": req["byte_size"]}) {
 		return errInvalid

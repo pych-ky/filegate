@@ -1,3 +1,4 @@
+// Persistent release and publication state representations.
 package broker
 
 import (
@@ -111,6 +112,7 @@ type releaseRun struct {
 	written int64
 }
 
+// terminal reports whether the release reached a final lifecycle state.
 func (r releaseRecord) terminal() bool {
 	return r.Receipt.State == "COMMITTED" || r.Receipt.State == "ABORTED" || r.Receipt.State == "PUBLISHED_UNVERIFIED"
 }
@@ -129,6 +131,7 @@ func releaseResponseReceipt(receipt ReleaseReceipt) ReleaseReceipt {
 	return receipt
 }
 
+// releaseFailure returns the release reason and receipt in a broker error.
 func releaseFailure(code string, status int, receipt ReleaseReceipt) error {
 	return &Error{Code: code, Status: status, ReleaseReceipt: &receipt}
 }

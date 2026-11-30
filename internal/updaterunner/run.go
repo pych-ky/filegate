@@ -1,3 +1,4 @@
+// Lifecycle, progress and cleanup of supervised updates.
 package updaterunner
 
 import (
@@ -18,6 +19,7 @@ import (
 
 var normalRunFiles = []string{"prepared.json", "prepared.json.pending", "work.raw", "channel.sock", "normal-exchange.json", "normal-exchange.json.pending"}
 
+// allowedRunFiles lists the permitted files for the update run.
 func allowedRunFiles(r Request) []string {
 	if !r.FixtureOnly {
 		return normalRunFiles
@@ -51,10 +53,12 @@ type controller struct {
 	monitorDone  chan struct{}
 }
 
+// newController starts the update controller and its monitor.
 func newController(ctx context.Context, runtime *hostvm.Runtime, deadline uint64) *controller {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &controller{ctx: ctx, cancel: cancel, runtime: runtime, deadline: deadline, input: int(os.Stdin.Fd()), output: os.Stdout, last: time.Now(), receiverDone: make(chan struct{}), monitorDone: make(chan struct{})}
 	go c.receive()
+	// Check the update controller periodically for cancellation, missed heartbeats, or deadline expiry.
 	go func() {
 		defer close(c.monitorDone)
 		t := time.NewTicker(200 * time.Millisecond)
@@ -73,6 +77,7 @@ func newController(ctx context.Context, runtime *hostvm.Runtime, deadline uint64
 	return c
 }
 
+// close closes the controller and releases its resources.
 func (c *controller) close() {
 	c.mu.Lock()
 	c.closed = true
@@ -82,6 +87,7 @@ func (c *controller) close() {
 	<-c.monitorDone
 }
 
+// receive handles incoming controller messages.
 func (c *controller) receive() {
 	defer close(c.receiverDone)
 	var pending []byte
@@ -142,6 +148,7 @@ func (c *controller) receive() {
 	}
 }
 
+// stopping reports whether the run is stopping.
 func (c *controller) stopping() bool {
 	if c.ctx.Err() != nil {
 		return true
@@ -157,6 +164,7 @@ func (c *controller) stopping() bool {
 	return false
 }
 
+// event records a controller event.
 func (c *controller) event(name string) error {
 	body, err := hostvm.Encoded(object{"event": name})
 	if err == nil {
@@ -172,6 +180,7 @@ func (c *controller) event(name string) error {
 	return err
 }
 
+// outputDirectory checks the update's output directory.
 func outputDirectory(out string) error {
 	s, err := owned(out, unix.S_IFDIR, 0700)
 	var temporary unix.Stat_t
@@ -181,11 +190,13 @@ func outputDirectory(out string) error {
 	return nil
 }
 
+// exists treats the path as present unless its absence is confirmed.
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return !os.IsNotExist(err)
 }
 
+// complete records completion of the update run.
 func complete(out string, r Request, requestSHA, cleanupSHA string, startupOnly, cleaned bool) error {
 	finalSHA := ""
 	var err error
@@ -211,6 +222,7 @@ func complete(out string, r Request, requestSHA, cleanupSHA string, startupOnly,
 	return err
 }
 
+// clean reclaims the resources for an update.
 func clean(out string, r Request, requested object, runtime *hostvm.Runtime) (string, error) {
 	var native object
 	var err error
@@ -270,6 +282,7 @@ func clean(out string, r Request, requested object, runtime *hostvm.Runtime) (st
 	return hostvm.Str(evidence, "sha256"), nil
 }
 
+// recoverRun recovers an interrupted update.
 func recoverRun(options options, r Request, requested object, requestSHA string, runtime *hostvm.Runtime) error {
 	out := options.out
 	if !exists(out) {
@@ -360,6 +373,7 @@ func recoverRun(options options, r Request, requested object, requestSHA string,
 	return complete(out, r, requestSHA, digest, false, true)
 }
 
+// execute runs an update and records its outcome.
 func execute(ctx context.Context, options options, r Request, requested object, m Manifest, requestSHA string, runtime *hostvm.Runtime) error {
 	out := options.out
 	if err := os.Mkdir(out, 0700); err != nil {
@@ -479,6 +493,7 @@ func execute(ctx context.Context, options options, r Request, requested object, 
 		return err
 	}
 	reported, markedStarted := false, false
+	// Record VM launch observations for the update.
 	progress := func(observation object) error {
 		if observation["qemu_started"] == true && !markedStarted {
 			var ready object
@@ -544,6 +559,7 @@ func execute(ctx context.Context, options options, r Request, requested object, 
 	return controller.event("FINISHED")
 }
 
+// Run handles update and recovery invocations.
 func Run(args []string) error {
 	var o options
 	flags := flag.NewFlagSet("filegate-update", flag.ContinueOnError)
@@ -575,6 +591,7 @@ func Run(args []string) error {
 	}
 	loader := load
 	if o.recover {
+		// Load the runtime bound to the recovery digest.
 		loader = func(manifest, request string) (Manifest, Request, object, string, error) {
 			return loadRecovery(manifest, request, o.recoverySHA)
 		}

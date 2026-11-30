@@ -1,3 +1,4 @@
+// Pinned AV adapter manifest and bundled library verification.
 package buildtools
 
 import (
@@ -13,6 +14,10 @@ import (
 )
 
 const adapterSourceID = "1.4.6:5853e1396777bae4d909cd3dd44f58352e7cf9b3:filegate-v1"
+const adapterBuildSHA256 = "256702edc378038f0393f9ecfbf617999187b2ff9d60c618b46bfb32892801f4"
+const adapterManifestSHA256 = "fefedac4e88ea3ee3402f2fc026a48941dc451f73175ffa6bc54bc8c20e7aa82"
+const adapterInputsSHA256 = "cf00ceaade28a64eb4c416d989ab602ba14f06fabef640130e376d964befb54f"
+const retiredAdapterBindings = "experiments/av/adopted-bindings.json"
 
 var libraryName = regexp.MustCompile(`^lib(?:clamav|freshclam|clamunrar|clamunrar_iface)\.so(?:\.[0-9]+)*$`)
 
@@ -41,6 +46,7 @@ type AdapterBinding struct {
 	BuilderSHA256          string         `json:"builder_sha256"`
 }
 
+// object reads a single JSON object from a manifest file.
 func object(path string) (map[string]any, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -60,6 +66,7 @@ func object(path string) (map[string]any, error) {
 	return result, nil
 }
 
+// nested requires a named manifest field to be an object.
 func nested(value map[string]any, name string) (map[string]any, error) {
 	result, ok := value[name].(map[string]any)
 	if !ok {
@@ -67,15 +74,23 @@ func nested(value map[string]any, name string) (map[string]any, error) {
 	}
 	return result, nil
 }
+
+// str returns a manifest string or the empty string.
 func str(value map[string]any, name string) string { result, _ := value[name].(string); return result }
+
+// isTrue checks that the manifest field contains JSON true.
 func isTrue(value map[string]any, name string) bool {
 	result, ok := value[name].(bool)
 	return ok && result
 }
+
+// number reads a manifest number as an integer.
 func number(value map[string]any, name string) int64 {
 	result, _ := value[name].(float64)
 	return int64(result)
 }
+
+// contains checks whether an array includes the given string.
 func contains(values []any, value string) bool {
 	for _, entry := range values {
 		if entry == value {
@@ -85,6 +100,7 @@ func contains(values []any, value string) bool {
 	return false
 }
 
+// verifyLibraryELF reads dependency and soname metadata from an AArch64 library.
 func verifyLibraryELF(path string) (adapterELF, error) {
 	result := adapterELF{Machine: "AArch64", Needed: []string{}, SONAME: []string{}, RPath: []string{}}
 	file, err := elf.Open(path)
@@ -122,6 +138,7 @@ func verifyLibraryELF(path string) (adapterELF, error) {
 	return result, nil
 }
 
+// adapterEntries decodes the artifact inventory from the adapter manifest.
 func adapterEntries(manifest map[string]any) ([]adapterEntry, error) {
 	body, err := json.Marshal(manifest["entries"])
 	if err != nil {
@@ -134,6 +151,7 @@ func adapterEntries(manifest map[string]any) ([]adapterEntry, error) {
 	return entries, nil
 }
 
+// verifyLibraries checks the library bundle's paths, hashes and ELF dependency closure.
 func verifyLibraries(root string, manifest map[string]any) error {
 	entries, err := adapterEntries(manifest)
 	if err != nil {
@@ -211,6 +229,7 @@ func verifyLibraries(root string, manifest map[string]any) error {
 	return nil
 }
 
+// VerifyAdapter validates the fixed adapter manifest and resolves its verified asset paths.
 func VerifyAdapter(path, avRoot string) (AdapterBinding, error) {
 	var binding AdapterBinding
 	path, err := canonical(path)
@@ -258,24 +277,8 @@ func VerifyAdapter(path, avRoot string) (AdapterBinding, error) {
 	if inputsHash != str(prepared, "inputs_sha256") || inputsHash != str(manifest, "input_manifest_sha256") || inputsHash != str(result, "inputs_sha256") || manifestHash != str(result, "artifact_manifest_sha256") {
 		return binding, errors.New("builder input/artifact binding mismatch")
 	}
-	adopted, err := object(filepath.Join(avRoot, "adopted-bindings.json"))
-	if err != nil {
-		return binding, err
-	}
-	evidence, err := nested(adopted, "evidence")
-	if err != nil {
-		return binding, err
-	}
-	for _, name := range []string{"adapter_build", "adapter_manifest", "adapter_inputs"} {
-		reference, err := nested(evidence, name)
-		if err != nil {
-			return binding, err
-		}
-		expected := str(reference, "sha256")
-		actual := map[string]string{"adapter_build": resultHash, "adapter_manifest": manifestHash, "adapter_inputs": inputsHash}[name]
-		if !validSHA(expected) || actual != expected {
-			return binding, errors.New("adopted adapter receipt changed")
-		}
+	if resultHash != adapterBuildSHA256 || manifestHash != adapterManifestSHA256 || inputsHash != adapterInputsSHA256 {
+		return binding, errors.New("adopted adapter receipt changed")
 	}
 	current, err := object(filepath.Join(avRoot, "evidence/build-inputs.json"))
 	if err != nil {

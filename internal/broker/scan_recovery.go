@@ -1,3 +1,4 @@
+// Validation and recovery of persisted scan runtime evidence.
 package broker
 
 import (
@@ -14,6 +15,7 @@ import (
 	"time"
 )
 
+// validateScanRequest checks the recovered scan request against the saved attempt.
 func (b *Broker) validateScanRequest(run *scanRun) error {
 	if run.job.InputReceipt == nil {
 		return failure("VM_STOP_FAILED", 503)
@@ -44,6 +46,7 @@ func (b *Broker) validateScanRequest(run *scanRun) error {
 	return nil
 }
 
+// recoverRuntime reconciles a scan runtime that was left incomplete.
 func (b *Broker) recoverRuntime(run *scanRun) error {
 	vm := b.config.VM
 	if vm == nil || b.validateScanRequest(run) != nil {
@@ -111,6 +114,7 @@ type runtimeStopProof struct {
 	Checks      json.RawMessage `json:"checks"`
 }
 
+// readRuntimeEvidence reads and verifies the digest of one bounded runtime artifact.
 func readRuntimeEvidence(run *scanRun, path, digest string, limit int64) ([]byte, error) {
 	if !validDigest(digest) {
 		return nil, failure("VM_STOP_FAILED", 503)
@@ -123,6 +127,7 @@ func readRuntimeEvidence(run *scanRun, path, digest string, limit int64) ([]byte
 	return body, nil
 }
 
+// validateRecoveryEvidence verifies that saved recovery proof matches the current scan attempt.
 func validateRecoveryEvidence(run *scanRun, summary runtimeSummary) error {
 	if summary.RecoveryEvidence.Path != "cleanup-complete.json" || run.job.InputReceipt == nil {
 		return failure("VM_STOP_FAILED", 503)
@@ -259,6 +264,7 @@ func validateRecoveryEvidence(run *scanRun, summary runtimeSummary) error {
 	return nil
 }
 
+// validateNativePrelaunch checks the native evidence recorded before launch.
 func validateNativePrelaunch(body []byte, run *scanRun) error {
 	var proof struct {
 		Schema                   int     `json:"schema"`
@@ -332,6 +338,7 @@ func validateNativePrelaunch(body []byte, run *scanRun) error {
 	return nil
 }
 
+// validateResourceIntent checks the recorded resource ownership and reservation for a scan.
 func validateResourceIntent(body []byte, run *scanRun) error {
 	var intent struct {
 		Schema       int    `json:"schema"`
@@ -366,6 +373,7 @@ func validateResourceIntent(body []byte, run *scanRun) error {
 	return nil
 }
 
+// validateNativeUnstarted checks the evidence that native launch never started.
 func validateNativeUnstarted(body []byte) error {
 	var fields map[string]json.RawMessage
 	if strictJSON(body, &fields) != nil {
@@ -388,10 +396,12 @@ func validateNativeUnstarted(body []byte) error {
 	return nil
 }
 
+// validatePreparationOwner checks the ownership record for the scan preparation.
 func validatePreparationOwner(body []byte) error {
 	return validateControlOwner(body, "prepare_process_group")
 }
 
+// validateControlOwner checks the ownership record for the scan control files.
 func validateControlOwner(body []byte, kind string) error {
 	var owner struct {
 		Schema int    `json:"schema"`

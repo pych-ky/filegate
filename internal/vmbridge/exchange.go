@@ -1,3 +1,4 @@
+// Transport and progress for a monitored guest scan.
 package vmbridge
 
 import (
@@ -70,6 +71,7 @@ func Run(directory, requestPath, requestSHA string, input io.Reader, output io.W
 	return err
 }
 
+// relay relays scan messages over the monitored channel.
 func (x *exchange) relay(value any) error {
 	body, err := encoded(value)
 	if err != nil {
@@ -83,6 +85,7 @@ func (x *exchange) relay(value any) error {
 	return err
 }
 
+// boundedLine reads a protocol line within the byte limit.
 func boundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 	for {
@@ -100,6 +103,7 @@ func boundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// receive receives a bounded guest message.
 func (x *exchange) receive(connection net.Conn, reader *bufio.Reader) (object, error) {
 	if err := connection.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return nil, err
@@ -120,6 +124,7 @@ func (x *exchange) receive(connection net.Conn, reader *bufio.Reader) (object, e
 	return m, nil
 }
 
+// transfer transfers the scan input and reads the guest's response.
 func (x *exchange) transfer(source *os.File, before unix.Stat_t, header []byte, input io.Reader) error {
 	channel := filepath.Join(x.run, "channel.sock")
 	until := time.Now().Add(10 * time.Second)
@@ -161,6 +166,7 @@ func (x *exchange) transfer(source *os.File, before unix.Stat_t, header []byte, 
 		return errInvalid
 	}
 	done := make(chan error, 1)
+	// Stream the checked file to the guest.
 	go func() {
 		sendErr := sendInput(connection, source, before, header, x.request["expected_sha256"].(string))
 		done <- sendErr
@@ -170,12 +176,14 @@ func (x *exchange) transfer(source *os.File, before unix.Stat_t, header []byte, 
 	}()
 	var sendErr error
 	finished := false
+	// Close the connection and wait for the sender to return.
 	defer func() {
 		connection.Close()
 		if !finished {
 			<-done
 		}
 	}()
+	// Wait briefly for input transmission and report whether it succeeded.
 	complete := func() bool {
 		if !finished {
 			select {
@@ -253,6 +261,7 @@ func (x *exchange) transfer(source *os.File, before unix.Stat_t, header []byte, 
 	return errInvalid
 }
 
+// workspaceError classifies the workspace observation as an error.
 func (x *exchange) workspaceError(m object) bool {
 	if !fields(m, "event reason job_id attempt_id input_sha256 byte_size policy_digest workspace") || m["reason"] != "WORKSPACE_IO_ERROR" || m["job_id"] != x.request["job_id"] || m["attempt_id"] != x.request["attempt_id"] || m["input_sha256"] != x.request["expected_sha256"] || !integer(m["byte_size"], 0, inputLimit) || m["byte_size"] != x.request["byte_size"] || m["policy_digest"] != x.request["policy_digest"] {
 		return false
@@ -265,7 +274,9 @@ func (x *exchange) workspaceError(m object) bool {
 	return err == nil
 }
 
+// sendInput sends the checked input through the guest connection.
 func sendInput(connection net.Conn, source *os.File, before unix.Stat_t, header []byte, expected string) error {
+	// Send bytes before the connection's write deadline.
 	write := func(body []byte) error {
 		if err := connection.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			return err
