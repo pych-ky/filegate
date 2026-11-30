@@ -1,3 +1,4 @@
+// Preparation of scan and fixture VM runs.
 package hostvm
 
 import (
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// scopedFile resolves a source file within the expected build scope.
 func (r *Runtime) scopedFile(base, name string) (string, error) {
 	if filepath.IsAbs(name) || strings.ContainsRune(name, 0) {
 		return "", Error("BUILD_SOURCE_SCOPE_INVALID")
@@ -37,6 +39,8 @@ func (r *Runtime) scopedFile(base, name string) (string, error) {
 	}
 	return path, nil
 }
+
+// VerifyBuild checks source and artifact hashes against the build receipt.
 func (r *Runtime) VerifyBuild() (Object, error) {
 	receipt, _, e := Read(filepath.Join(r.VM, "evidence/build.json"), 4<<20)
 	if e != nil {
@@ -46,6 +50,7 @@ func (r *Runtime) VerifyBuild() (Object, error) {
 		return nil, Error("BUILD_RECEIPT_SCHEMA_INVALID")
 	}
 	for _, base := range []string{"cmd", "internal"} {
+		// Match workspace source files to the recorded build.
 		e = filepath.WalkDir(filepath.Join(r.Root, base), func(path string, entry fs.DirEntry, walkError error) error {
 			if walkError != nil {
 				return walkError
@@ -131,6 +136,8 @@ func (r *Runtime) QEMURuntime() (qemuruntime.Manifest, error) {
 	}
 	return qemuRuntime(receipt)
 }
+
+// qemuRuntime decodes the QEMU runtime bound by the receipt.
 func qemuRuntime(receipt Object) (qemuruntime.Manifest, error) {
 	m, e := qemuruntime.Decode(receipt["qemu_runtime"])
 	if e != nil {
@@ -139,6 +146,8 @@ func qemuRuntime(receipt Object) (qemuruntime.Manifest, error) {
 	_, e = qemuruntime.Verify(m)
 	return m, e
 }
+
+// QEMUArgs assembles the QEMU arguments for a scan.
 func QEMUArgs(qemu, vm, run, definition string) []string {
 	args := []string{qemu, "-machine", "virt-11.1,gic-version=3", "-accel", "hvf", "-cpu", "host", "-smp", "2", "-m", "4096", "-nodefaults", "-no-user-config", "-nic", "none", "-display", "none", "-serial", "null", "-monitor", "none", "-no-reboot", "-kernel", filepath.Join(vm, ".cache/boot/vmlinuz-virt"), "-initrd", filepath.Join(vm, ".build/initramfs.cpio.gz"), "-append", "console=ttyAMA0 panic=-1 quiet", "-chardev", "socket,id=channel,path=" + filepath.Join(run, "channel.sock") + ",server=on,wait=off", "-device", "virtio-serial-pci,id=serial", "-device", "virtserialport,chardev=channel,name=org.filegate.probe"}
 	for _, d := range []struct {
@@ -155,6 +164,8 @@ func QEMUArgs(qemu, vm, run, definition string) []string {
 	}
 	return args
 }
+
+// checkedRun checks the location and identity of the run directory.
 func checkedRun(run string) error {
 	actual, e := filepath.EvalSymlinks(run)
 	if e != nil || actual != run || !runPattern.MatchString(run) {
@@ -169,6 +180,8 @@ func checkedRun(run string) error {
 	}
 	return nil
 }
+
+// PrepareScan prepares a VM for the supplied scan request.
 func (r *Runtime) PrepareScan(ctx context.Context, run, request string) (Object, error) {
 	if request == "" {
 		return nil, Error("PRODUCT_DEFINITION_REQUEST_REQUIRED")
@@ -182,8 +195,10 @@ func (r *Runtime) PrepareScan(ctx context.Context, run, request string) (Object,
 	}
 	return r.prepare(ctx, run, request, "")
 }
+
+// PrepareFixture prepares a VM for a named fixture.
 func (r *Runtime) PrepareFixture(ctx context.Context, run, fixture string) (Object, error) {
-	if !fixtureAllowed(fixture) {
+	if !fixtureAllowed(fixture, false) {
 		return nil, Error("UNKNOWN_NATIVE_FIXTURE")
 	}
 	return r.prepare(ctx, run, "", fixture)
@@ -192,12 +207,15 @@ func (r *Runtime) PrepareFixture(ctx context.Context, run, fixture string) (Obje
 // blockIOFixture alone gets a private QMP socket for its fixed internal arming; product and other fixture argv stay exactly QEMUArgs.
 const blockIOFixture = "workspace-block-io"
 
+// fixtureQEMUArgs adjusts the VM arguments for a fixture.
 func fixtureQEMUArgs(fixture string, args []string, run string) []string {
 	if fixture != blockIOFixture {
 		return args
 	}
 	return append(append([]string{}, args...), "-qmp", "unix:"+filepath.Join(run, "qmp.sock")+",server=on,wait=off")
 }
+
+// prepare creates the runtime resources and records their preparation.
 func (r *Runtime) prepare(ctx context.Context, run, request, fixture string) (Object, error) {
 	if e := checkedRun(run); e != nil {
 		return nil, e
@@ -299,18 +317,24 @@ func (r *Runtime) prepare(ctx context.Context, run, request, fixture string) (Ob
 	}
 	return prepared, nil
 }
+
+// PreparedConfig reads and checks the prepared scan configuration.
 func (r *Runtime) PreparedConfig(path, proofPath, fixture, requestPath string) (Object, Object, error) {
 	if fixture != "product-inspect" || requestPath == "" {
 		return nil, nil, Error("PREPARED_PROFILE_INVALID")
 	}
 	return r.preparedConfig(path, proofPath, fixture, requestPath)
 }
+
+// PreparedFixtureConfig reads and checks the prepared fixture configuration.
 func (r *Runtime) PreparedFixtureConfig(path, proofPath, fixture string) (Object, Object, error) {
-	if !fixtureAllowed(fixture) {
+	if !fixtureAllowed(fixture, false) {
 		return nil, nil, Error("UNKNOWN_NATIVE_FIXTURE")
 	}
 	return r.preparedConfig(path, proofPath, fixture, "")
 }
+
+// preparedConfig matches the prepared configuration against its proof.
 func (r *Runtime) preparedConfig(path, proofPath, fixture, requestPath string) (Object, Object, error) {
 	prepared, _, e := Read(path, ControlLimit)
 	if e != nil {
@@ -435,6 +459,8 @@ func (r *Runtime) preparedConfig(path, proofPath, fixture, requestPath string) (
 	}
 	return Object{"mode": "qemu", "run_directory": run, "vm_argv": args, "helper_argv": helperArgs, "helper_pins": pins, "qemu_sha256": prepared["qemu_sha256"], "launch_proof_path": proofPath, "require_launchagent": true, "expected_stop_reason": contract["expected_stop_reason"], "fixture": fixture, "fixture_contract": contract, "fixture_catalog_sha256": pins[filepath.Join(r.VM, "fixtures.json")]}, prepared, nil
 }
+
+// ValidateLaunchProof validates the evidence required to launch the VM.
 func (r *Runtime) ValidateLaunchProof(path string) error {
 	proof, _, e := Read(path, 4<<20)
 	if e != nil {
@@ -468,6 +494,7 @@ type boundedWriter struct {
 	overflow bool
 }
 
+// Write captures command output up to the configured bound.
 func (w *boundedWriter) Write(b []byte) (int, error) {
 	n := len(b)
 	remaining := w.limit - len(w.body)
@@ -479,6 +506,8 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 	w.body = append(w.body, b...)
 	return n, nil
 }
+
+// boundedCommand runs a command with limited output and duration.
 func boundedCommand(parent context.Context, args []string, timeout time.Duration, limit int) ([]byte, error) {
 	ctx, c := context.WithTimeout(parent, timeout)
 	defer c()

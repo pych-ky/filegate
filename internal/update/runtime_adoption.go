@@ -1,3 +1,4 @@
+// Validation, adoption and cleanup of candidate definition images.
 package update
 
 import (
@@ -57,18 +58,17 @@ type imageFileOwner struct {
 	Inode         uint64 `json:"inode"`
 }
 
+// ownedImageFile checks a definition image against the persisted ownership or creation record.
 func ownedImageFile(output, id, name string, info unix.Stat_t, directory candidateDirectory) error {
 	body, err := runtimeRead(filepath.Join(output, "image-owner.json"), 4096)
-	var owner imageFileOwner
+	device, inode := uint64(info.Dev), info.Ino
 	if errors.Is(err, os.ErrNotExist) && name == "definitions.ext4.pending" && info.Size == 0 {
 		body, err = runtimeRead(filepath.Join(output, "image-plan.json"), 4096)
-		if err != nil || runtimeJSON(body, &owner) != nil || owner.Device != directory.Device || owner.Inode != directory.Inode {
-			return Invalid
-		}
-	} else if err != nil || runtimeJSON(body, &owner) != nil || owner.Device != uint64(info.Dev) || owner.Inode != info.Ino {
-		return Invalid
+		device, inode = directory.Device, directory.Inode
 	}
-	if owner.Schema != 1 || owner.UpdateID != id || owner.Name != "definitions.ext4" || owner.Bytes != DefinitionImageBytes ||
+	var owner imageFileOwner
+	if err != nil || runtimeJSON(body, &owner) != nil || owner.Device != device || owner.Inode != inode ||
+		owner.Schema != 1 || owner.UpdateID != id || owner.Name != "definitions.ext4" || owner.Bytes != DefinitionImageBytes ||
 		!digestPattern.MatchString(owner.ProfileSHA256) || info.Size < 0 || info.Size > owner.Bytes {
 		return Invalid
 	}
@@ -85,11 +85,13 @@ type adoptionRecord struct {
 	DefinitionImage DefinitionImageManifest `json:"definition_image"`
 }
 
+// candidateName recognizes the supported definition filenames.
 func candidateName(name string) bool {
 	base, suffix, ok := strings.Cut(name, ".")
 	return ok && (base == "main" || base == "daily" || base == "bytecode") && (suffix == "cvd" || suffix == "cld")
 }
 
+// candidateIdentity checks the opened candidate against the saved identity and expected metadata.
 func candidateIdentity(ctx context.Context, path string, expected candidateFile) error {
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
@@ -108,6 +110,7 @@ func candidateIdentity(ctx context.Context, path string, expected candidateFile)
 	return nil
 }
 
+// readCandidateDirectory loads and validates the recorded candidate directory owner.
 func readCandidateDirectory(output, id string) (candidateDirectory, error) {
 	var owner candidateDirectory
 	body, err := runtimeRead(filepath.Join(output, "candidate-directory.json"), 4096)
@@ -117,6 +120,7 @@ func readCandidateDirectory(output, id string) (candidateDirectory, error) {
 	return owner, nil
 }
 
+// matchCandidateDirectory checks whether the current directory still has the recorded candidate identity.
 func matchCandidateDirectory(path string, owner candidateDirectory) error {
 	var info unix.Stat_t
 	if unix.Lstat(path, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Uid != uint32(os.Getuid()) || info.Mode&0777 != 0700 ||
@@ -219,6 +223,7 @@ func (s *Store) AdoptRuntime(ctx context.Context, runtime *Runtime, id string) (
 	}
 	record := adoptionRecord{Schema: 1, RuntimeSHA: runtime.digest, Manifest: manifest, ManifestSHA: sha256Text(encoded(manifest)), Directory: owner, Approved: now}
 	record.DefinitionImage = image
+	// Commit the checked candidate only against the still-current attempt.
 	_, err = s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		current, err := loadAttempt(tx, id)
 		if err != nil {
@@ -254,6 +259,7 @@ func (s *Store) AdoptRuntime(ctx context.Context, runtime *Runtime, id string) (
 	return true, s.completeAdoption(runtime, directory, id)
 }
 
+// completeAdoption validates the candidate and commits the approved definition generation.
 func (s *Store) completeAdoption(runtime *Runtime, directory, id string) error {
 	var raw []byte
 	if err := s.db.QueryRow("SELECT data FROM update_adoptions WHERE update_id=?", id).Scan(&raw); err != nil {
@@ -346,6 +352,7 @@ func (s *Store) completeAdoption(runtime *Runtime, directory, id string) error {
 	if err != nil {
 		return err
 	}
+	// Authorize cleanup only after the persisted stop and adoption state agree.
 	_, err = s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -366,6 +373,7 @@ func (s *Store) completeAdoption(runtime *Runtime, directory, id string) error {
 	return err
 }
 
+// discardRuntimeCandidates removes verified candidate outputs from a stopped update and settles its reservation.
 func (s *Store) discardRuntimeCandidates(runtime *Runtime, directory, id string) error {
 	output := filepath.Join(directory, "output")
 	path := filepath.Join(output, "candidates")
@@ -406,25 +414,22 @@ func (s *Store) discardRuntimeCandidates(runtime *Runtime, directory, id string)
 				}
 				continue
 			}
-			body, e := runtimeRead(filepath.Join(output, "candidate-owner-"+strings.Split(name, ".")[0]+".json"), 4096)
-			var file candidateOwner
+			base, _, _ := strings.Cut(name, ".")
+			body, e := runtimeRead(filepath.Join(output, "candidate-owner-"+base+".json"), 4096)
 			var info unix.Stat_t
 			item := filepath.Join(path, entry.Name())
 			if unix.Lstat(item, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || info.Uid != uint32(os.Getuid()) || (info.Mode&0777 != 0600 && info.Mode&0777 != 0400) || info.Nlink != 1 ||
 				info.Size < 0 {
 				return Invalid
 			}
+			device, inode := uint64(info.Dev), info.Ino
 			if errors.Is(e, os.ErrNotExist) && info.Size == 0 && entry.Name() == name+".pending" {
-				body, e = runtimeRead(filepath.Join(output, "candidate-plan-"+strings.Split(name, ".")[0]+".json"), 4096)
-				if e != nil || runtimeJSON(body, &file) != nil || file.Device != owner.Device || file.Inode != owner.Inode {
-					return Invalid
-				}
-			} else {
-				if e != nil || runtimeJSON(body, &file) != nil || uint64(info.Dev) != file.Device || info.Ino != file.Inode {
-					return Invalid
-				}
+				body, e = runtimeRead(filepath.Join(output, "candidate-plan-"+base+".json"), 4096)
+				device, inode = owner.Device, owner.Inode
 			}
-			if file.Schema != 1 || file.UpdateID != id || file.Name != name || !digestPattern.MatchString(file.SHA256) || file.Bytes <= 0 || file.Bytes > candidateLimit || info.Size > file.Bytes {
+			var file candidateOwner
+			if e != nil || runtimeJSON(body, &file) != nil || file.Device != device || file.Inode != inode ||
+				file.Schema != 1 || file.UpdateID != id || file.Name != name || !digestPattern.MatchString(file.SHA256) || file.Bytes <= 0 || file.Bytes > candidateLimit || info.Size > file.Bytes {
 				return Invalid
 			}
 			if e = os.Remove(item); e != nil {

@@ -1,3 +1,4 @@
+// Startup lock and filesystem checks for broker state.
 package broker
 
 import (
@@ -24,12 +25,14 @@ type startupIntent struct {
 	LockInode     uint64 `json:"lock_inode"`
 }
 
+// prepareStartup locks the scan attempt and records its launch intent before dispatch.
 func (b *Broker) prepareStartup(run *scanRun) (*os.File, error) {
 	lock, err := openPrivate(filepath.Join(run.directory, "producer.lock"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
 	}
 	ok := false
+	// Release the startup lock on failure.
 	defer func() {
 		if !ok {
 			lock.Close()

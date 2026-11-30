@@ -1,3 +1,4 @@
+// Run update control against an isolated synthetic database.
 package main
 
 import (
@@ -26,14 +27,16 @@ type request struct {
 	Cleaned   bool                 `json:"cleaned,omitempty"`
 }
 
+// run reads one fixture operation and reports the resulting update control state.
 func run() error {
 	database := flag.String("fixture-db", "", "isolated synthetic update store")
 	flag.Parse()
 	if !filepath.IsAbs(*database) {
 		return errors.New("absolute fixture database required")
 	}
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+16385))
-	if err != nil || len(data) > (1<<20)+16384 {
+	const maxRequestBytes = (1 << 20) + 16384
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxRequestBytes+1))
+	if err != nil || len(data) > maxRequestBytes {
 		return errors.New("request limit")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -162,6 +165,7 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(output)
 }
 
+// main reports fixture execution failures to the caller.
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

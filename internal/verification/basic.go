@@ -1,3 +1,4 @@
+// Verify basic intake and HOLD decisions with synthetic inputs.
 package verification
 
 import (
@@ -18,19 +19,30 @@ var InputB = []byte("FileGate synthetic PRIVATE_BODY_MARKER_B.\n")
 
 const InputURL = "https://example.invalid/synthetic.zip?receipt=PRIVATE_URL_QUERY_MARKER"
 
+// init registers the basic suite.
 func init() { Register("basic", runBasic) }
+
+// GatesClosed checks that acceptance, customer operation, and publication gates are closed.
 func GatesClosed(health Object) bool {
+	return gatesMatch(health, false)
+}
+
+// gatesMatch checks each product gate against the expected operating state.
+func gatesMatch(health Object, enabled bool) bool {
 	for _, key := range []string{"stage0_passed", "customer_operation_enabled", "pass_enabled", "release_enabled"} {
-		if health[key] != false {
+		if health[key] != enabled {
 			return false
 		}
 	}
 	return true
 }
+
+// StalledWait measures how the CLI wait command finishes while the test broker is stalled.
 func (h *Harness) StalledWait(id string, snapshot bool) (bool, int, Object, time.Duration) {
 	if !snapshot {
 		Must(h.Process.Process.Signal(syscall.SIGSTOP))
 	}
+	// Resume the test broker when the wait check ends.
 	defer func() { Must(h.Process.Process.Signal(syscall.SIGCONT)) }()
 	started := time.Now()
 	cmd := exec.Command(h.Binary, "--data-dir", h.Data, "wait", id, "--require-pass", "--timeout", "1")
@@ -39,6 +51,7 @@ func (h *Harness) StalledWait(id string, snapshot bool) (bool, int, Object, time
 	cmd.Stderr = &stderr
 	Must(cmd.Start())
 	done := make(chan error, 1)
+	// Wait for the CLI child process to exit.
 	go func() { done <- cmd.Wait() }()
 	if snapshot {
 		time.Sleep(200 * time.Millisecond)
@@ -61,6 +74,8 @@ func (h *Harness) StalledWait(id string, snapshot bool) (bool, int, Object, time
 	}
 	return completed, code, value, time.Since(started)
 }
+
+// runBasic checks synthetic intake and HOLD decisions across the basic interfaces.
 func runBasic(h *Harness) {
 	h.Record["scope"] = "synthetic CLI/UDS/MCP intake and HOLD gate; no scanner or VM execution"
 	h.Record["stage1_completed"] = false
@@ -77,7 +92,7 @@ func runBasic(h *Harness) {
 	clientInfo, err := os.Lstat(filepath.Join(h.Data, "client.json"))
 	Must(err)
 	h.Check("client_config_symlink_replaced_without_target_write", bytes.Equal(Read(sentinel), sentinelBody) && clientInfo.Mode()&os.ModeSymlink == 0 && clientInfo.Mode().Perm() == 0600)
-	h.Check("health_gate_closed", Str(health, "schema_version") == "4" && Equal(health["supported_intake"], []string{"local", "upload", "url"}) && GatesClosed(health))
+	h.Check("health_product_gates_enabled", Str(health, "schema_version") == "4" && Equal(health["supported_intake"], []string{"local", "upload", "url"}) && gatesMatch(health, true))
 	socket, err := os.Stat(h.Socket)
 	Must(err)
 	h.Check("socket_owner_only", socket.Mode().Perm() == 0600)
@@ -223,6 +238,7 @@ func runBasic(h *Harness) {
 	h.Check("no_pass_returned", !bytes.Contains(bytes.Join(h.Responses, []byte{'\n'}), []byte(`"verdict":"PASS"`)))
 }
 
+// basicPagination checks upload metadata limits and stable job pagination.
 func basicPagination(h *Harness) {
 	source := filepath.Join(h.InputDirectory, "pages.txt")
 	Write(source, InputA)
@@ -305,6 +321,7 @@ func basicPagination(h *Harness) {
 	}
 }
 
+// basicMCP checks the stdio MCP handshake, tool schemas, and basic job flow.
 func basicMCP(h *Harness, source, jobID string) {
 	messages := []Object{{"jsonrpc": "2.0", "id": 0, "method": "tools/list"}}
 	messages = append(messages, MCPInit()...)
@@ -333,6 +350,7 @@ func basicMCP(h *Harness, source, jobID string) {
 	h.Check("mcp_unknown_tool_arguments_rejected", Bool(replies[9], "result", "isError"))
 }
 
+// basicURLQueue checks URL admission, reservation, and replay at the intake gate.
 func basicURLQueue(h *Harness) {
 	_, connection, activeID := h.BeginPartial("url-ingest-owner")
 	request := Object{"url": InputURL, "expected_type": "zip", "expected_sha256": Digest(InputA)}

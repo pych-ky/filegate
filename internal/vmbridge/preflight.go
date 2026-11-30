@@ -1,10 +1,13 @@
+// Verification of the guest environment before a scan.
 package vmbridge
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
 
+// workspace normalizes the guest workspace observation.
 func workspace(value any) (object, error) {
 	m, ok := value.(object)
 	if !ok || m["event"] != "workspace" || !integer(m["free_bytes"], 0, 1<<32) || !integer(m["free_inodes"], 0, 1<<20) || m["reason"] != nil && !oneOf(m["reason"], "", "WORKSPACE_LIMIT", "WORKSPACE_IO_ERROR", "RESOURCE_MONITOR_FAILED", "WORKSPACE_CONFIGURATION_ERROR") {
@@ -17,6 +20,7 @@ func workspace(value any) (object, error) {
 	return object{"event": "workspace", "free_bytes": m["free_bytes"], "free_inodes": m["free_inodes"], "reason": reason}, nil
 }
 
+// mounts checks the reported mounts against the scan profile.
 func mounts(value any) bool {
 	text, ok := value.(string)
 	if !ok {
@@ -37,13 +41,13 @@ func mounts(value any) bool {
 		if expected[path] != back[0] || found[path] {
 			return false
 		}
-		if (path == "/.base" || path == "/.definitions") && !contains(strings.Split(front[5], ","), "ro") {
+		if (path == "/.base" || path == "/.definitions") && !slices.Contains(strings.Split(front[5], ","), "ro") {
 			return false
 		}
 		if (path == "/.work" || path == "/job") && back[1] != "/dev/vdc" {
 			return false
 		}
-		if path == "/dev/shm" && (!contains(strings.Split(back[2], ","), "size=65536k") || !contains(strings.Split(back[2], ","), "nr_inodes=4096")) {
+		if path == "/dev/shm" && (!slices.Contains(strings.Split(back[2], ","), "size=65536k") || !slices.Contains(strings.Split(back[2], ","), "nr_inodes=4096")) {
 			return false
 		}
 		found[path] = true
@@ -51,15 +55,7 @@ func mounts(value any) bool {
 	return len(found) == len(expected)
 }
 
-func contains(values []string, item string) bool {
-	for _, v := range values {
-		if v == item {
-			return true
-		}
-	}
-	return false
-}
-
+// preflight checks readiness, mounts and definition identity.
 func preflight(ready, req object) bool {
 	blocks, ok := ready["blocks"].(object)
 	if !ok {

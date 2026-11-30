@@ -1,3 +1,4 @@
+// Digest calculation for a known byte count.
 package hostvm
 
 import (
@@ -6,6 +7,7 @@ import (
 	"io"
 )
 
+// hashReader hashes exactly the specified number of bytes.
 func hashReader(r io.Reader, size int64) (string, error) {
 	hash := sha256.New()
 	n, e := io.CopyN(hash, r, size)

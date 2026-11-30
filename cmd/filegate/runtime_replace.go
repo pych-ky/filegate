@@ -1,3 +1,4 @@
+// CLI entry for replacing the registered runtime.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"filegate.local/filegate/internal/update"
 )
 
+// replaceRuntime validates the arguments and registers a replacement runtime.
 func replaceRuntime(data string, args []string) int {
 	flags := flag.NewFlagSet("runtime-replace", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

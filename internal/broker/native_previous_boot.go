@@ -1,3 +1,4 @@
+// Validation of recovery evidence from the previous OS boot.
 package broker
 
 import (
@@ -17,10 +18,12 @@ type nativeDirectoryIdentity struct {
 	Inode  uint64 `json:"inode"`
 }
 
+// valid checks the shape of the persisted native-run identity evidence.
 func (identity nativeDirectoryIdentity) valid() bool {
 	return identity.Device != 0 && identity.Inode != 0
 }
 
+// strictNativeIntent decodes the recorded native intent with strict field checks.
 func strictNativeIntent(body []byte, value any) error {
 	if err := strictJSONKeys(body, value, 4096); err != nil {
 		return err
@@ -48,6 +51,7 @@ func strictNativeIntent(body []byte, value any) error {
 	return strictJSON(ordinary, new(any))
 }
 
+// validateNativePreviousBoot checks whether native evidence identifies a stopped run from an earlier boot.
 func validateNativePreviousBoot(body []byte, run *scanRun, directories json.RawMessage) error {
 	var proof struct {
 		Schema                   int                      `json:"schema"`

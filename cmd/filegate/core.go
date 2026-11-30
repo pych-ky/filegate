@@ -1,7 +1,9 @@
+// Core dump policy for the FileGate CLI.
 package main
 
 import "golang.org/x/sys/unix"
 
+// disableCoreDumps applies and checks the zero core dump limit.
 func disableCoreDumps() error {
 	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0}); err != nil {
 		return err

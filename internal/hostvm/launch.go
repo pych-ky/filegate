@@ -1,3 +1,4 @@
+// Host-side supervision and reporting of VM launches.
 package hostvm
 
 import (
@@ -9,15 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// NativeEvents reads recorded watchdog events.
 func NativeEvents(control string) ([]Object, error) {
 	path := filepath.Join(control, "events.jsonl")
-	body, e := readAppendOnly(path, 4<<20)
+	body, e := readOwnedBytes(path, 4<<20, appendOnlyLog)
 	if os.IsNotExist(e) {
 		return []Object{}, nil
 	}
@@ -47,6 +50,8 @@ func NativeEvents(control string) ([]Object, error) {
 	}
 	return events, nil
 }
+
+// GuardianResult reads the guardian's completion report.
 func GuardianResult(control string, parent Object, children []Object, death *bool) (Object, error) {
 	result, _, e := Read(filepath.Join(control, "guardian-result.json"), ControlLimit)
 	if e != nil {
@@ -94,11 +99,17 @@ func GuardianResult(control string, parent Object, children []Object, death *boo
 	}
 	return result, nil
 }
+
+// isBool checks the JSON value's boolean type.
 func isBool(v any) bool { _, ok := v.(bool); return ok }
+
+// identityKey derives a comparison key for a process identity.
 func identityKey(v Object) string {
 	b, _ := Canonical([]any{v["pid"], v["start_abstime"]})
 	return string(b)
 }
+
+// containsIdentity checks whether the identity has been recorded.
 func containsIdentity(rows []Object, value Object) bool {
 	for _, v := range rows {
 		if Equal(v, value) {
@@ -107,6 +118,8 @@ func containsIdentity(rows []Object, value Object) bool {
 	}
 	return false
 }
+
+// identities collects process identities from the observations.
 func identities(value any) ([]Object, error) {
 	rows, ok := value.([]any)
 	if !ok {
@@ -126,6 +139,8 @@ func identities(value any) ([]Object, error) {
 	}
 	return result, nil
 }
+
+// primaryIdentities selects the primary process identities.
 func primaryIdentities(finished []Object, watchdog Object, events []Object) ([]Object, error) {
 	if len(finished) > 64 {
 		return nil, Error("NATIVE_TERMINAL_IDENTITIES_INVALID")
@@ -166,6 +181,8 @@ func primaryIdentities(finished []Object, watchdog Object, events []Object) ([]O
 	}
 	return primary, nil
 }
+
+// Launch runs the monitored launch and collects its evidence.
 func (r *Runtime) Launch(ctx context.Context, config Object, out string, started uint64, control *Control, progress func(Object) error) (report Object, returned error) {
 	if control == nil || control.Runtime != r {
 		return nil, Error("NATIVE_LAUNCH_CONTROL_REQUIRED")
@@ -216,6 +233,7 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 	tracked := []Object{}
 	registered := false
 	socketEvents := []Object{}
+	// Release open launch resources and finalize reporting.
 	defer func() {
 		if client != nil {
 			client.Close()
@@ -282,6 +300,7 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 		for _, id := range known {
 			ordered = append(ordered, id)
 		}
+		// Order supervisor identities for reporting.
 		sort.Slice(ordered, func(i, j int) bool {
 			a := Str(ordered[i], "role") == "guardian" || Str(ordered[i], "role") == "watchdog"
 			b := Str(ordered[j], "role") == "guardian" || Str(ordered[j], "role") == "watchdog"
@@ -329,7 +348,7 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 		}
 		service := CommandResult(context.Background(), []string{"/bin/launchctl", "print", target}, 15*time.Second)
 		report["service_readback"] = service
-		report["temporary_service_absent"] = Int(service, "exit_status") == 113 && stringsContains(Str(service, "stderr"), "Could not find service")
+		report["temporary_service_absent"] = Int(service, "exit_status") == 113 && strings.Contains(Str(service, "stderr"), "Could not find service")
 		report["passed"] = Bool(report, "passed") && Bool(report, "temporary_service_absent")
 		events, er := NativeEvents(directory)
 		if er != nil {
@@ -355,6 +374,7 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 			returned = er
 		}
 	}()
+	// Attach the failure to the launch report.
 	fail := func(er error) (Object, error) {
 		report["error"] = er.Error()
 		report["status"] = "failed"
@@ -445,7 +465,7 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 			}
 			_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 			if _, e = client.Write([]byte("{\"event\":\"heartbeat\"}\n{\"event\":\"start\"}\n")); e != nil {
-				if errorsIsPipe(e) {
+				if errors.Is(e, syscall.EPIPE) {
 					heartbeatClosed = true
 				} else {
 					return fail(e)
@@ -587,6 +607,8 @@ func (r *Runtime) Launch(ctx context.Context, config Object, out string, started
 	}
 	return fail(Error("NATIVE_TERMINAL_UNAVAILABLE"))
 }
+
+// objectsAny converts object rows into a JSON array.
 func objectsAny(rows []Object) []any {
 	result := make([]any, len(rows))
 	for i, v := range rows {
@@ -594,6 +616,8 @@ func objectsAny(rows []Object) []any {
 	}
 	return result
 }
+
+// objectsFromList extracts objects from a JSON array.
 func objectsFromList(value any) []Object {
 	a, _ := value.([]any)
 	r := make([]Object, 0, len(a))
@@ -604,6 +628,8 @@ func objectsFromList(value any) []Object {
 	}
 	return r
 }
+
+// firstEvent finds the first matching event.
 func firstEvent(rows []Object, name string) Object {
 	for _, e := range rows {
 		if Str(e, "event") == name {
@@ -612,7 +638,8 @@ func firstEvent(rows []Object, name string) Object {
 	}
 	return nil
 }
-func errorsIsPipe(e error) bool { return errors.Is(e, syscall.EPIPE) }
+
+// sampleResources samples the resources used by the launched processes.
 func (r *Runtime) sampleResources(report, watchdog Object) {
 	for role, identity := range map[string]Object{"watchdog": watchdog, "broker": {"pid": os.Getpid()}} {
 		sample := Map(Map(report, "auxiliary_resources"), role)

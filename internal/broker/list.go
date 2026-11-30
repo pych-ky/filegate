@@ -1,11 +1,10 @@
+// Filtered job pagination and encoded response limits.
 package broker
 
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"strings"
 )
 
 // MaxClientResponseBytes is the largest complete JSON response, including the encoder's trailing newline, that the
@@ -19,6 +18,7 @@ type listCursor struct {
 	State   string `json:"state,omitempty"`
 }
 
+// ValidListState checks whether a job-list filter is supported.
 func ValidListState(state string) bool {
 	switch state {
 	case "all", "active", "PASS", "HOLD", "BLOCK", "stale":
@@ -27,6 +27,7 @@ func ValidListState(state string) bool {
 	return false
 }
 
+// matchesListState tests a job against its requested phase, verdict or staleness filter.
 func matchesListState(job Job, state string) bool {
 	switch state {
 	case "all":
@@ -46,10 +47,7 @@ func matchesListState(job Job, state string) bool {
 	return job.Verdict == state
 }
 
-func (b *Broker) ListPage(ctx context.Context, cursor string, limit int) (JobPage, error) {
-	return b.ListStatePage(ctx, "all", cursor, limit)
-}
-
+// ListStatePage returns a bounded page of jobs with current release eligibility.
 func (b *Broker) ListStatePage(ctx context.Context, state, cursor string, limit int) (JobPage, error) {
 	out := JobPage{SchemaVersion: "4", Jobs: []Job{}}
 	if state == "" {
@@ -65,14 +63,10 @@ func (b *Broker) ListStatePage(ctx context.Context, state, cursor string, limit 
 	if cursor != "" {
 		point = listCursor{}
 		body, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
-		if err != nil || base64.RawURLEncoding.EncodeToString(body) != cursor || strictJSON(body, &point) != nil || point.Created <= 0 || !strings.HasPrefix(point.JobID, "job_") || len(point.JobID) != 36 {
+		if err != nil || base64.RawURLEncoding.EncodeToString(body) != cursor || strictJSON(body, &point) != nil || point.Created <= 0 || !validGeneratedID(point.JobID, "job_") {
 			return out, failure("INVALID_CURSOR", 400)
 		}
 		if (point.Version != 1 || point.State != "" || state != "all") && (point.Version != 2 || point.State != state) {
-			return out, failure("INVALID_CURSOR", 400)
-		}
-		decoded, err := hex.DecodeString(point.JobID[4:])
-		if err != nil || hex.EncodeToString(decoded) != point.JobID[4:] {
 			return out, failure("INVALID_CURSOR", 400)
 		}
 	}
@@ -105,7 +99,7 @@ func (b *Broker) ListStatePage(ctx context.Context, state, cursor string, limit 
 			if err = b.projectReleaseEligibility(ctx, &job, view); err != nil {
 				return out, err
 			}
-			if !matchesListState(job, state) {
+			if state == "stale" && !matchesListState(job, state) {
 				continue
 			}
 			if len(out.Jobs) == limit {

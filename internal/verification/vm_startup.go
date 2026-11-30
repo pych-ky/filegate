@@ -1,3 +1,4 @@
+// Verify how the broker classifies VM state at startup.
 package verification
 
 import (
@@ -12,7 +13,10 @@ import (
 
 var vmStartupCases = []string{"reservation", "request-partial", "request-synced", "before-start", "after-start", "after-start-live", "before-owner", "resource-intent", "slot-before", "slot-after", "run-created", "prepare-owner-before", "unknown-output", "nonempty-run"}
 
+// init registers the VM startup and recovery suites.
 func init() { Register("startup", runVMStartup); Register("recovery", runVMRecovery) }
+
+// vmSelected returns the selected startup cases or the full known set.
 func vmSelected(h *Harness, known []string) []string {
 	if len(h.Cases) == 0 {
 		return known
@@ -28,6 +32,8 @@ func vmSelected(h *Harness, known []string) []string {
 	}
 	return h.Cases
 }
+
+// vmPrepareStartupBroker builds the isolated startup verification broker.
 func vmPrepareStartupBroker(h *Harness, name string) string {
 	scan, runtime := filepath.Join(h.Root, "internal/broker/scan.go"), filepath.Join(h.Root, "internal/broker/runtime.go")
 	path, marker, replacement := "", "", ""
@@ -55,6 +61,8 @@ func vmPrepareStartupBroker(h *Harness, name string) string {
 	BuildOverlay(h, "startup-"+name, binary, map[string]string{path: ReplaceOnce(string(Read(path)), marker, replacement)})
 	return binary
 }
+
+// vmProofChain reads the earlier recovery evidence for the startup case.
 func vmProofChain(h *Harness, out string, job Object, expectedKind string) Object {
 	summaryPath := filepath.Join(out, "recovery-results.json")
 	if !Exists(summaryPath) {
@@ -101,11 +109,14 @@ func vmProofChain(h *Harness, out string, job Object, expectedKind string) Objec
 	}
 	return proof
 }
+
+// vmCopyRuntime copies fixture runtime artifacts and record their digests.
 func vmCopyRuntime(h *Harness, source, target string) Object {
 	hashes := Object{}
 	if !Exists(source) {
 		return hashes
 	}
+	// Copy a runtime fixture entry and record its digest.
 	Must(filepath.WalkDir(source, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -129,6 +140,8 @@ func vmCopyRuntime(h *Harness, source, target string) Object {
 	}))
 	return hashes
 }
+
+// vmInjectUnknown prepares a synthetic unrecognized runtime entry for verification.
 func vmInjectUnknown(h *Harness, directory string) (string, unix.Stat_t) {
 	info, err := os.Stat(directory)
 	Must(err)
@@ -144,6 +157,8 @@ func vmInjectUnknown(h *Harness, directory string) (string, unix.Stat_t) {
 	Must(unix.Lstat(path, &identity))
 	return path, identity
 }
+
+// vmRemoveInjection removes the recorded synthetic entry after the test broker stops.
 func vmRemoveInjection(h *Harness, path string, identity unix.Stat_t) {
 	h.Check("injection_remove_service_stopped", h.Process == nil)
 	var current unix.Stat_t
@@ -152,6 +167,8 @@ func vmRemoveInjection(h *Harness, path string, identity unix.Stat_t) {
 	Must(os.Remove(path))
 	Must(hostvm.SyncDirectory(filepath.Dir(path)))
 }
+
+// runVMStartup verifies startup classification for the selected runtime cases.
 func runVMStartup(h *Harness) {
 	base := newVMSuite(h)
 	normal, workspace, runner := h.Binary, h.Workspace, h.Runner
@@ -291,4 +308,6 @@ func runVMStartup(h *Harness) {
 	h.Record["all_runtime_cleanup_confirmed"] = true
 	h.Check("all_startup_cases_complete", len(cases) == len(names))
 }
+
+// runVMRecovery runs the registered VM recovery cases.
 func runVMRecovery(h *Harness) { runVMRecoveryCases(h) }

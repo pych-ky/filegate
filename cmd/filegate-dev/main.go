@@ -1,3 +1,4 @@
+// FileGate development and verification workspace commands.
 package main
 
 import (
@@ -11,7 +12,9 @@ import (
 	"filegate.local/filegate/internal/buildtools"
 )
 
+// main runs a development command and reports unrecovered failures.
 func main() {
+	// Convert a panic into a failed development command.
 	defer func() {
 		if failure := recover(); failure != nil {
 			fmt.Fprintln(os.Stderr, failure)
@@ -21,6 +24,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// emit writes an indented JSON result.
 func emit(value any) int {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
@@ -30,14 +34,16 @@ func emit(value any) int {
 	return 0
 }
 
+// fail reports an error and returns the development tool failure code.
 func fail(err error) int {
 	fmt.Fprintln(os.Stderr, err)
 	return 1
 }
 
+// run parses global options and dispatches the development subcommand.
 func run(args []string) int {
 	flags := flag.NewFlagSet("filegate-dev", flag.ContinueOnError)
-	repo := flags.String("repo", "", "source repository")
+	repo := flags.String("repo", "", "source repository (for gate: directory containing experiments/stage0-gates.json)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -54,7 +60,8 @@ func run(args []string) int {
 		}
 		result, code, err := buildtools.Gate(*repo)
 		if err != nil {
-			return fail(err)
+			fmt.Fprintln(os.Stderr, err)
+			return code
 		}
 		if emit(result) != 0 {
 			return 1
@@ -90,6 +97,7 @@ func run(args []string) int {
 	}
 }
 
+// workspace locates, syncs, or runs commands in an external verification workspace.
 func workspace(repo string, args []string) int {
 	flags := flag.NewFlagSet("workspace", flag.ContinueOnError)
 	root := flags.String("root", "", "external verification workspace")

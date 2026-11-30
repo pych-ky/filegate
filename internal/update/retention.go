@@ -1,20 +1,24 @@
+// Durable retention of definition generations and update runtime artifacts.
 package update
 
 import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+const retentionPlanLimit = 64 << 10
 
 type RetentionResult struct {
 	DefinitionsRemoved int
@@ -59,14 +63,17 @@ type retainedUpdate struct {
 	pending           []byte
 }
 
+// retentionStat captures the filesystem identity used to bind retention entries.
 func retentionStat(s unix.Stat_t) retentionIdentity {
 	return retentionIdentity{uint64(s.Dev), s.Ino, uint32(s.Mode), s.Size, s.Mtim.Nano(), s.Ctim.Nano()}
 }
 
+// retentionDirectory checks the required ownership and mode of a retained directory.
 func retentionDirectory(s unix.Stat_t) bool {
 	return s.Mode&unix.S_IFMT == unix.S_IFDIR && s.Mode&0777 == 0700 && s.Uid == uint32(os.Getuid())
 }
 
+// retentionSameDirectory matches the current directory against its saved retention identity.
 func retentionSameDirectory(s unix.Stat_t, expected retentionIdentity) bool {
 	return retentionDirectory(s) && uint64(s.Dev) == expected.Device && s.Ino == expected.Inode
 }
@@ -86,18 +93,16 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 	if err != nil {
 		return result, err
 	}
+	defer tx.Rollback()
 	control, err := loadControl(tx)
 	if errors.Is(err, sql.ErrNoRows) {
-		tx.Rollback()
 		return result, nil
 	}
 	if err != nil || control.Binding.FixtureOnly {
-		tx.Rollback()
 		return result, Invalid
 	}
 	rows, err := tx.Query("SELECT a.id,a.reserved_bytes,a.data,coalesce(r.directory,''),coalesce(r.manifest_sha256,''),coalesce(r.state,''),d.data FROM update_attempts a LEFT JOIN update_runtime r ON r.update_id=a.id LEFT JOIN update_adoptions d ON d.update_id=a.id ORDER BY a.id")
 	if err != nil {
-		tx.Rollback()
 		return result, err
 	}
 	var all []retainedUpdate
@@ -128,40 +133,22 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 	}
 	rows.Close()
 	if err != nil {
-		tx.Rollback()
 		return result, err
 	}
 	pins := make(map[string]bool, len(protected)+1)
-	for id, keep := range protected {
-		pins[id] = keep
-	}
+	maps.Copy(pins, protected)
 	pins[control.ActiveUpdateID] = true
 	if err = pinDefinitionCaches(tx, all, pins); err != nil {
-		tx.Rollback()
 		return result, err
 	}
-	rows, err = tx.Query("SELECT DISTINCT update_id FROM update_waiters")
+	waiters, err := sqlStrings(tx, "SELECT DISTINCT update_id FROM update_waiters")
 	if err != nil {
-		tx.Rollback()
 		return result, err
 	}
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
+	for _, id := range waiters {
 		pins[id] = true
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		tx.Rollback()
-		return result, err
-	}
 	var unanchored []*retainedUpdate
-	anchors := map[string]int64{}
 	for i := range all {
 		r := &all[i]
 		a := r.attempt
@@ -174,18 +161,12 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 		err = tx.QueryRow("SELECT resolved_at,definition_removed,runtime_removed,pending FROM update_retention WHERE update_id=?", a.ID).
 			Scan(&r.resolved, &r.definitionRemoved, &r.runtimeRemoved, &r.pending)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
 			if !resumeOnly {
-				anchor := a.FinishedUTC
-				if anchor <= 0 || anchor > MaxUTC {
-					anchor = cutoff
-				}
-				unanchored, anchors[a.ID] = append(unanchored, r), anchor
+				unanchored = append(unanchored, r)
 			}
 			continue
 		}
 		if err != nil {
-			tx.Rollback()
 			return result, err
 		}
 	}
@@ -197,27 +178,26 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 		current = control.Definition.UpdateID
 	}
 	// Already durable plans are owed: they finish before any new unit can be refused, and are never admitted.
-	held := map[string]bool{}
 	for i := range all {
 		r := &all[i]
 		id := r.attempt.ID
 		if pins[id] || r.resolved == 0 || r.pending == nil {
 			continue
 		}
-		held[id] = true
 		var plan retentionPlan
-		if retentionDecode(r.pending, &plan) != nil || plan.UpdateID != id || (plan.Kind == "definition" && id == current) {
+		if len(r.pending) > retentionPlanLimit || runtimeJSON(r.pending, &plan) != nil || plan.UpdateID != id || (plan.Kind == "definition" && id == current) {
+			pins[id] = true
 			result.Pending++
 			continue
 		}
 		if err = s.finishRetention(dataDir, plan); err != nil {
-			if _, e := s.db.Exec("UPDATE update_retention SET reason='CLEANUP_PENDING' WHERE update_id=?", id); e != nil {
+			if e := s.cleanupReason(id, true, nil); e != nil {
 				return result, e
 			}
+			pins[id] = true
 			result.Pending++
 			continue
 		}
-		held[id] = false
 		if plan.Kind == "definition" {
 			r.definitionRemoved = true
 			result.DefinitionsRemoved++
@@ -230,10 +210,15 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 		return result, nil
 	}
 	// New anchors are optional writes, at most 500 per admitted transaction.
-	for start := 0; start < len(unanchored); start += 500 {
+	for batch := range slices.Chunk(unanchored, 500) {
+		// Record resolution timestamps for a bounded batch of attempts.
 		if err = s.retentionTx(admit, func(tx *sql.Tx) error {
-			for _, r := range unanchored[start:min(start+500, len(unanchored))] {
-				if _, err := tx.Exec("INSERT OR IGNORE INTO update_retention(update_id,resolved_at) VALUES(?,?)", r.attempt.ID, anchors[r.attempt.ID]); err != nil {
+			for _, r := range batch {
+				anchor := r.attempt.FinishedUTC
+				if anchor <= 0 || anchor > MaxUTC {
+					anchor = cutoff
+				}
+				if _, err := tx.Exec("INSERT OR IGNORE INTO update_retention(update_id,resolved_at) VALUES(?,?)", r.attempt.ID, anchor); err != nil {
 					return err
 				}
 				if err := tx.QueryRow("SELECT resolved_at,definition_removed,runtime_removed,pending FROM update_retention WHERE update_id=?", r.attempt.ID).
@@ -249,7 +234,7 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 	for i := range all {
 		r := &all[i]
 		id := r.attempt.ID
-		if pins[id] || r.resolved == 0 || held[id] {
+		if pins[id] || r.resolved == 0 {
 			continue
 		}
 		if id != current && r.adoption != nil && !r.definitionRemoved {
@@ -281,6 +266,7 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 		if !r.runtimeRemoved {
 			persisted := false
 			if r.directory == "" {
+				// Record that the finalized attempt has no runtime directory to remove.
 				err = s.retentionTx(admit, func(tx *sql.Tx) error {
 					_, err := tx.Exec("UPDATE update_retention SET runtime_removed=1 WHERE update_id=?", id)
 					return err
@@ -312,6 +298,7 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 		if id == current || id == control.LastUpdateID || r.adoption != nil && !r.definitionRemoved {
 			continue
 		}
+		// Delete expired adoption, runtime and attempt history together.
 		if err = s.retentionTx(admit, func(tx *sql.Tx) error {
 			for _, query := range []string{"DELETE FROM update_adoptions WHERE update_id=?", "DELETE FROM update_runtime WHERE update_id=?", "DELETE FROM update_attempts WHERE id=?"} {
 				if _, err := tx.Exec(query, id); err != nil {
@@ -330,13 +317,16 @@ func (s *Store) Prune(dataDir string, cutoff int64, protected map[string]bool, r
 // retentionRefusal carries an admit error through a retention helper so Prune can return it unchanged.
 type retentionRefusal struct{ err error }
 
+// Error returns the reason for a refused optional retention operation.
 func (r retentionRefusal) Error() string { return r.err.Error() }
 
+// refusal identifies an error that represents refused retention admission.
 func refusal(err error) bool {
 	var r retentionRefusal
 	return errors.As(err, &r)
 }
 
+// unwrapRefusal returns the underlying admission error from a retention refusal.
 func unwrapRefusal(err error) error {
 	var r retentionRefusal
 	if errors.As(err, &r) {
@@ -352,6 +342,7 @@ func (s *Store) cleanupReason(id string, persisted bool, admit func(*sql.Tx) err
 		_, err := s.db.Exec(query, id)
 		return err
 	}
+	// Persist the cleanup reason in an admitted transaction.
 	return s.retentionTx(admit, func(tx *sql.Tx) error {
 		_, err := tx.Exec(query, id)
 		return err
@@ -376,26 +367,13 @@ func (s *Store) retentionTx(admit func(*sql.Tx) error, write func(*sql.Tx) error
 	return tx.Commit()
 }
 
-func retentionDecode(body []byte, target any) error {
-	if len(body) > 65536 {
-		return Invalid
-	}
-	if _, err := decode(body, 65536); err != nil {
-		return Invalid
-	}
-	d := json.NewDecoder(bytes.NewReader(body))
-	d.DisallowUnknownFields()
-	if d.Decode(target) != nil || d.Decode(new(any)) != io.EOF {
-		return Invalid
-	}
-	return nil
-}
-
+// beginRetention commits the plan that authorizes a retained artifact's deletion.
 func (s *Store) beginRetention(plan retentionPlan, admit func(*sql.Tx) error) error {
 	body := encoded(plan)
-	if len(body) > 65536 {
+	if len(body) > retentionPlanLimit {
 		return Invalid
 	}
+	// Save the deletion plan only if it still has no pending predecessor.
 	return s.retentionTx(admit, func(tx *sql.Tx) error {
 		changed, err := tx.Exec("UPDATE update_retention SET pending=?,reason='' WHERE update_id=? AND pending IS NULL", body, plan.UpdateID)
 		if err != nil {
@@ -408,6 +386,7 @@ func (s *Store) beginRetention(plan retentionPlan, admit func(*sql.Tx) error) er
 	})
 }
 
+// captureRetention records the identity of every artifact covered by a bounded cleanup plan.
 func captureRetention(path, id, kind string, rules map[string]usageRule, directories map[string]bool) (retentionPlan, error) {
 	plan := retentionPlan{Schema: 1, UpdateID: id, Kind: kind, Path: path, Entries: []retentionEntry{}}
 	var info unix.Stat_t
@@ -420,6 +399,7 @@ func captureRetention(path, id, kind string, rules map[string]usageRule, directo
 	}
 	plan.Root = retentionStat(info)
 	var walk func(string) error
+	// Collect retained entry identities recursively under the owned directory.
 	walk = func(relative string) error {
 		items, err := os.ReadDir(filepath.Join(path, relative))
 		if err != nil {
@@ -450,10 +430,12 @@ func captureRetention(path, id, kind string, rules map[string]usageRule, directo
 		return nil
 	}
 	err := walk("")
+	// Order plan entries by relative name before recording them.
 	sort.Slice(plan.Entries, func(i, j int) bool { return plan.Entries[i].Name < plan.Entries[j].Name })
 	return plan, err
 }
 
+// definitionRetentionPlan builds a cleanup plan for an expired definition generation.
 func definitionRetentionPlan(dataDir string, r retainedUpdate) (retentionPlan, error) {
 	a := r.adoption
 	expected := ImageProfile{ProfileID: a.DefinitionImage.Profile.ProfileID, ScannerManifestSHA256: a.DefinitionImage.Binding.ScannerManifestSHA256,
@@ -491,6 +473,7 @@ func definitionRetentionPlan(dataDir string, r retainedUpdate) (retentionPlan, e
 	return plan, nil
 }
 
+// runtimeRetentionPlan builds a cleanup plan for a finalized update runtime.
 func (s *Store) runtimeRetentionPlan(dataDir string, r retainedUpdate) (retentionPlan, error) {
 	path := filepath.Join(dataDir, "updates", r.attempt.ID)
 	unstarted := !r.attempt.AdoptionApproved && !r.attempt.ControlCommitted && !r.attempt.OriginConfirmed && r.attempt.FinalSHA256 == ""
@@ -554,6 +537,7 @@ func (s *Store) runtimeRetentionPlan(dataDir string, r retainedUpdate) (retentio
 	return plan, nil
 }
 
+// finishRetention resumes or completes a persisted retention plan after rechecking artifact identities.
 func (s *Store) finishRetention(dataDir string, plan retentionPlan) error {
 	parent := "updates"
 	column := "runtime_removed"
@@ -602,6 +586,7 @@ func (s *Store) finishRetention(dataDir string, plan retentionPlan) error {
 			return err
 		}
 		entries := append([]retentionEntry{}, plan.Entries...)
+		// Remove contents before their containing directories.
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name > entries[j].Name })
 		for _, entry := range entries {
 			parentFD, openErr := retentionOpenParent(root, filepath.Dir(entry.Name))
@@ -661,6 +646,7 @@ func (s *Store) finishRetention(dataDir string, plan retentionPlan) error {
 	return nil
 }
 
+// retentionEntryMatches checks the current filesystem record against the entry selected for deletion.
 func retentionEntryMatches(info unix.Stat_t, expected retentionIdentity) bool {
 	if expected.Mode&unix.S_IFMT == unix.S_IFDIR {
 		return retentionSameDirectory(info, expected)
@@ -668,6 +654,7 @@ func retentionEntryMatches(info unix.Stat_t, expected retentionIdentity) bool {
 	return info.Mode&unix.S_IFMT == unix.S_IFREG && info.Uid == uint32(os.Getuid()) && info.Nlink == 1 && retentionStat(info) == expected
 }
 
+// retentionOpenParent opens the verified parent directory for a retained entry.
 func retentionOpenParent(root int, relative string) (int, error) {
 	fd, err := unix.Dup(root)
 	if err != nil {
@@ -687,6 +674,7 @@ func retentionOpenParent(root int, relative string) (int, error) {
 	return fd, nil
 }
 
+// verifyRetentionTree walks the current tree and requires every remaining entry to match the saved plan.
 func verifyRetentionTree(fd int, relative string, expected map[string]retentionIdentity) error {
 	duplicate, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

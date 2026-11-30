@@ -1,9 +1,13 @@
+// Stage-zero evidence and authorization ledger checks.
 package buildtools
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type GateResult struct {
@@ -14,13 +18,21 @@ type GateResult struct {
 	CustomerOperationEnabled bool     `json:"customer_operation_enabled"`
 }
 
-func Gate(repository string) (GateResult, int, error) {
+// Gate checks the stage-zero ledger and whether each required evidence file is present.
+func Gate(verification string) (GateResult, int, error) {
 	result := GateResult{Stage: 0, Incomplete: []string{}, MissingEvidenceFiles: []string{}}
-	root, err := Repository(repository)
+	var err error
+	if verification == "" {
+		verification, err = DefaultVerification()
+		verification = filepath.Join(verification, "inputs")
+	} else {
+		verification, err = canonical(verification)
+	}
 	if err != nil {
 		return result, 2, err
 	}
-	body, err := os.ReadFile(filepath.Join(root, "experiments/stage0-gates.json"))
+	experiments := filepath.Join(verification, "experiments")
+	body, err := os.ReadFile(filepath.Join(experiments, "stage0-gates.json"))
 	if err != nil {
 		return result, 2, err
 	}
@@ -30,18 +42,32 @@ func Gate(repository string) (GateResult, int, error) {
 			Status   string   `json:"status"`
 			Evidence []string `json:"evidence"`
 		} `json:"gates"`
-		Stage1AuthorizedByGate   bool `json:"stage1_authorized_by_gate"`
-		CustomerOperationEnabled bool `json:"customer_operation_enabled"`
+		Stage1AuthorizedByGate   *bool `json:"stage1_authorized_by_gate"`
+		CustomerOperationEnabled *bool `json:"customer_operation_enabled"`
 	}
 	if err = json.Unmarshal(body, &record); err != nil {
 		return result, 2, err
 	}
+	if len(record.Gates) == 0 || record.Stage1AuthorizedByGate == nil || record.CustomerOperationEnabled == nil {
+		return result, 2, errors.New("stage-zero ledger requires gates and authorization flags")
+	}
+	seen := map[string]bool{}
 	for _, gate := range record.Gates {
+		id := strings.TrimSpace(gate.ID)
+		if id == "" || seen[id] || strings.TrimSpace(gate.Status) == "" {
+			return result, 2, fmt.Errorf("invalid or duplicate stage-zero gate: %q", gate.ID)
+		}
+		seen[id] = true
 		if gate.Status != "verified_experiment" {
 			result.Incomplete = append(result.Incomplete, gate.ID)
+		} else if len(gate.Evidence) == 0 {
+			return result, 2, fmt.Errorf("verified stage-zero gate has no evidence: %q", gate.ID)
 		}
 		for _, name := range gate.Evidence {
-			path := filepath.Join(root, "experiments", name)
+			if strings.TrimSpace(name) == "" {
+				return result, 2, fmt.Errorf("stage-zero evidence path is empty: %q", gate.ID)
+			}
+			path := filepath.Join(experiments, name)
 			if filepath.IsAbs(name) {
 				path = name
 			}
@@ -50,12 +76,13 @@ func Gate(repository string) (GateResult, int, error) {
 			}
 		}
 	}
-	result.Passed = len(result.Incomplete) == 0 && len(result.MissingEvidenceFiles) == 0
-	if record.Stage1AuthorizedByGate != result.Passed || record.CustomerOperationEnabled || len(result.MissingEvidenceFiles) != 0 {
+	complete := len(result.Incomplete) == 0
+	if len(result.MissingEvidenceFiles) != 0 || *record.Stage1AuthorizedByGate != complete || *record.CustomerOperationEnabled {
 		return result, 2, nil
 	}
-	if !result.Passed {
+	if !complete {
 		return result, 1, nil
 	}
+	result.Passed = true
 	return result, 0, nil
 }

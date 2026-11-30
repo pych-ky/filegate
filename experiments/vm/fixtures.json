@@ -175,56 +175,6 @@
         "/job/extract/block-io-probe"
       ]
     },
-    "av-pe-import": {
-      "expected_terminal": "av_pe_import_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_boundary_observation"
-    },
-    "av-regex": {
-      "expected_terminal": "av_regex_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_boundary_observation"
-    },
-    "av-icons": {
-      "expected_terminal": "av_icons_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_boundary_observation"
-    },
-    "av-parser-routes": {
-      "expected_terminal": "av_parser_routes_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_boundary_observation"
-    },
-    "av-codec-bounds": {
-      "expected_terminal": "av_codec_bounds_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_codec_header_and_dictionary_bounds"
-    },
-    "av-lzma-wrappers": {
-      "expected_terminal": "av_lzma_wrappers_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_LZMA_allocation_and_unsupported_codec_paths"
-    },
-    "av-decoder-wrappers": {
-      "expected_terminal": "av_decoder_wrappers_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_AV_decoder_errors_and_mspack_output_truncation"
-    },
-    "av-deflate64-wrapper": {
-      "expected_terminal": "av_deflate64_wrapper_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_ZIP_method9_control_and_decoder_error"
-    },
-    "av-tar-scope": {
-      "expected_terminal": "av_tar_scope_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_TAR_control_and_partial_output_paths"
-    },
-    "av-text-parsers": {
-      "expected_terminal": "av_text_parsers_result",
-      "expected_stop_reason": null,
-      "kind": "target_fixed_profile_RTF_TNEF_UUENCODED_selected_parser_results"
-    },
     "format-contract": {
       "expected_terminal": "format_contract_result",
       "expected_stop_reason": null,

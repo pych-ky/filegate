@@ -1,3 +1,4 @@
+// CLI entry for compacting update state.
 package main
 
 import (
@@ -8,6 +9,7 @@ import (
 	"filegate.local/filegate/internal/update"
 )
 
+// compactState compacts update state and prints the result.
 func compactState(data string, args []string) int {
 	if len(args) != 0 {
 		return failure("INVALID_ARGUMENT")

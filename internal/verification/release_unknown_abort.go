@@ -1,3 +1,4 @@
+// Verify abort handling for a release awaiting recovery.
 package verification
 
 import (
@@ -10,6 +11,7 @@ import (
 // with resources held across a same-key resend and a restart; cleanup restores the same temp and the saved request settles.
 func init() { Register("release-unknown-abort", runReleaseUnknownAbort) }
 
+// runReleaseUnknownAbort runs the abort case for an unresolved release.
 func runReleaseUnknownAbort(h *Harness) {
 	releaseUnknownCase(h, releaseUnknownCaseSpec{"filegate-release-unknown-abort", "abort requested during an unresolved INTENT with neither final nor temp: the reviewed prepublish broker stops before the rename and the release temp is moved to a private holding directory; the ordinary abort, a same-key resend and a restart must keep RECOVERY_REQUIRED with the abort PENDING and resources held; cleanup restores the same temp and the saved abort settles at startup; existing genuine PASS job, dedicated state and private destination", "filegate-release-unknown-abort-plan"}, releaseUnknownPendingAbort)
 }
@@ -21,7 +23,9 @@ func releaseUnknownSave(h *Harness, name string, status int, response Object, re
 	return rows
 }
 
+// releaseUnknownPendingAbort checks that abort resumes only after recovery resolves publication.
 func releaseUnknownPendingAbort(h *Harness, u *releaseUnknownRun) {
+	// Check that the release receipt still requires recovery.
 	pending := func(receipt Object) bool {
 		return Str(receipt, "release_id") == u.release && Str(receipt, "state") == "RECOVERY_REQUIRED" && Contains(receipt["reason_codes"], "PUBLICATION_UNKNOWN") && Str(receipt, "publication_status") == "UNKNOWN" && Get(receipt, "publication_confirmed") == false && Bool(receipt, "abort_requested") && Str(receipt, "abort_outcome") == "PENDING" && Get(receipt, "success") == false && Get(receipt, "resources_finalized") == false
 	}
@@ -31,6 +35,7 @@ func releaseUnknownPendingAbort(h *Harness, u *releaseUnknownRun) {
 		attempts := List(ledger, "attempts")
 		return len(attempts) == 1 && Str(attempts[0], "state") == "INTENT" && releaseBoundaryCount(h, "SELECT count(*) FROM release_authorizations WHERE release_id=?", u.release) == 1 && Int(ledger, "release_pins") == 1 && Int(ledger, "release_reservations") == 1 && Int(ledger, "open_releases") == u.openBefore+1 && !Exists(u.final) && !Exists(u.temp) && Equal(releaseUnknownIdentity(h, label, u.held), u.tempIdentity) && Equal(releaseBoundaryEntries(u.extra.Destination.Path), []string{".filegate-staging"}) && len(releaseBoundaryEntries(u.staging)) == 0
 	}
+	// Repeat the release request and read its current state.
 	resend := func() (int, Object, Object) {
 		status, response := h.Request("POST", "/v1/jobs/"+u.extra.JobID+"/release", Object{"destination_id": u.extra.Destination.ID}, map[string]string{"Idempotency-Key": u.extra.ReleaseKey}, nil)
 		if ErrorCode(response) != "" {
@@ -43,6 +48,7 @@ func releaseUnknownPendingAbort(h *Harness, u *releaseUnknownRun) {
 	job := Map(h.Record, "job_before")
 	objectID := Str(job, "input_receipt", "object_id")
 	objectPath := filepath.Join(h.Data, "objects", objectID)
+	// Record the original artifact identity and digest.
 	objectFile := func(label string) Object {
 		body := deliveryRead(objectPath, Int(job, "input_receipt", "byte_size"))
 		identity, err := releaseUnknownStat(objectPath)

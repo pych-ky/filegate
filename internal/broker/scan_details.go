@@ -1,3 +1,4 @@
+// Projection of validated scan evidence into job details.
 package broker
 
 import (
@@ -32,6 +33,7 @@ type ScanVersions struct {
 	DefinitionGeneration  int64  `json:"definition_generation"`
 }
 
+// scanDetailsForReport builds the stored summary of checks, counts and runtime versions.
 func scanDetailsForReport(ctx context.Context, q queryer, run *scanRun, report scanReport) (*ScanDetails, error) {
 	r := report.Result
 	details := &ScanDetails{ManifestComplete: report.ManifestComplete, AVInputCount: r.RequiredAVInputCount,

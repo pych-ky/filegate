@@ -1,3 +1,4 @@
+// File identity, source pins and evidence for native proof runs.
 package nativeproof
 
 import (
@@ -13,8 +14,10 @@ import (
 
 type object = map[string]any
 
+// failure constructs an error from a proof failure code.
 func failure(code string) error { return errors.New(code) }
 
+// canonical checks that a path is absolute and canonical.
 func canonical(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", failure("NATIVE_PROOF_ABSOLUTE_PATH_REQUIRED")
@@ -26,6 +29,7 @@ func canonical(path string) (string, error) {
 	return path, nil
 }
 
+// freshDirectory creates a new evidence directory outside the repository.
 func freshDirectory(path, repo string) error {
 	parent, err := canonical(filepath.Dir(path))
 	if err != nil || filepath.Join(parent, filepath.Base(path)) != path || path == repo || strings.HasPrefix(path, repo+string(filepath.Separator)) {
@@ -34,8 +38,10 @@ func freshDirectory(path, repo string) error {
 	return os.Mkdir(path, 0700)
 }
 
+// sourcePins collects the hashes of the required proof sources.
 func sourcePins(repo string) (map[string]string, error) {
 	pins := map[string]string{}
+	// Hash and record a single proof input.
 	add := func(name string) error {
 		path := filepath.Join(repo, name)
 		if _, err := canonical(path); err != nil {
@@ -57,6 +63,7 @@ func sourcePins(repo string) (map[string]string, error) {
 		}
 	}
 	for _, base := range []string{"cmd", "internal"} {
+		// Visit each eligible source under the pinned directories.
 		err := filepath.WalkDir(filepath.Join(repo, base), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -91,6 +98,7 @@ func sourcePins(repo string) (map[string]string, error) {
 	return pins, nil
 }
 
+// verifyPins checks the current sources against the recorded hashes.
 func verifyPins(repo string, pins map[string]string) error {
 	current, err := sourcePins(repo)
 	if err != nil || !hostvm.Equal(current, pins) {
@@ -99,6 +107,7 @@ func verifyPins(repo string, pins map[string]string) error {
 	return nil
 }
 
+// saveBytes writes and syncs a new evidence file.
 func saveBytes(path string, body []byte) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -121,6 +130,7 @@ func saveBytes(path string, body []byte) error {
 	return hostvm.SyncDirectory(filepath.Dir(path))
 }
 
+// first returns the first event with the requested name.
 func first(events []object, name string) object {
 	for _, event := range events {
 		if hostvm.Str(event, "event") == name {
@@ -130,6 +140,7 @@ func first(events []object, name string) object {
 	return nil
 }
 
+// objects converts the object slice to a JSON array.
 func objects(values []object) []any {
 	result := make([]any, len(values))
 	for i := range values {

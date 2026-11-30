@@ -1,3 +1,4 @@
+// Persistent update control, deadlines and attempt lifecycle.
 package update
 
 import (
@@ -26,6 +27,7 @@ type Store struct {
 	hostClock bool
 }
 
+// Open opens the update store and verifies the required database settings.
 func Open(db *sql.DB) (*Store, error) {
 	for name, expected := range map[string]int{"synchronous": 2, "fullfsync": 1, "foreign_keys": 1} {
 		var actual int
@@ -52,6 +54,7 @@ func OpenHostClock(db *sql.DB) (*Store, error) {
 	return s, err
 }
 
+// Initialize creates the initial persistent update state if it does not already exist.
 func (s *Store) Initialize(binding Binding, now Clock) (Control, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,6 +102,7 @@ func (s *Store) Initialize(binding Binding, now Clock) (Control, error) {
 	return c, tx.Commit()
 }
 
+// loadControl reads and validates the stored update control row.
 func loadControl(tx *sql.Tx) (Control, error) {
 	var c Control
 	var data []byte
@@ -125,6 +129,7 @@ func loadControl(tx *sql.Tx) (Control, error) {
 	return c, nil
 }
 
+// decodeStored decodes one stored JSON value with strict field checks.
 func decodeStored(data []byte, target any) error {
 	before, err := decode(data, 16<<10)
 	if err != nil || json.Unmarshal(data, target) != nil {
@@ -137,6 +142,7 @@ func decodeStored(data []byte, target any) error {
 	return nil
 }
 
+// loadAttempt reads and checks one saved update attempt.
 func loadAttempt(tx *sql.Tx, id string) (Attempt, error) {
 	var a Attempt
 	var data []byte
@@ -155,11 +161,13 @@ func loadAttempt(tx *sql.Tx, id string) (Attempt, error) {
 	return a, nil
 }
 
+// saveAttempt persists the current update attempt within the transaction.
 func saveAttempt(tx *sql.Tx, a Attempt) error {
 	_, err := tx.Exec("INSERT INTO update_attempts(id,data,reserved_bytes) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,reserved_bytes=excluded.reserved_bytes", a.ID, encoded(a), a.ReservedBytes)
 	return err
 }
 
+// advance advances persisted timing and conservatively handles clock changes.
 func advance(c *Control, now Clock) error {
 	if !now.Valid() || now.Boot == c.Clock.Boot && now.ContinuousNS < c.Clock.ContinuousNS {
 		c.State, c.Reason = "UNKNOWN", string(ClockUncertain)
@@ -192,6 +200,7 @@ func advance(c *Control, now Clock) error {
 	return nil
 }
 
+// apply runs an update operation with clock advancement in one database transaction.
 func (s *Store) apply(now Clock, operation func(*sql.Tx, *Control, Clock) error) (Control, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,6 +236,7 @@ func (s *Store) apply(now Clock, operation func(*sql.Tx, *Control, Clock) error)
 	return c, operationErr
 }
 
+// Read returns the persistent control state after advancing its clock.
 func (s *Store) Read(now Clock) (Control, error) { return s.apply(now, nil) }
 
 // ReadAdmitted lets an optional reader refuse the control write: admit runs in the same transaction after a successful
@@ -240,6 +250,7 @@ func (s *Store) ReadAdmitted(now Clock, admit func(*sql.Tx) error) (Control, err
 	return c, err
 }
 
+// Begin starts a new update attempt when control allows it.
 func (s *Store) Begin(id string, now Clock) (Control, Attempt, error) {
 	return s.begin(id, now, nil, nil)
 }
@@ -247,6 +258,7 @@ func (s *Store) Begin(id string, now Clock) (Control, Attempt, error) {
 // admit runs in the begin transaction before any new-attempt write; an error that is not an Error rolls the transaction back.
 func (s *Store) begin(id string, now Clock, admit func(*sql.Tx) error, reserve func(*sql.Tx, Control) error) (Control, Attempt, error) {
 	var result Attempt
+	// Validate admission and create the new attempt in the control transaction.
 	c, err := s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		if !identifier.MatchString(id) {
 			return Invalid
@@ -303,6 +315,7 @@ func (s *Store) begin(id string, now Clock, admit func(*sql.Tx) error, reserve f
 	return c, result, err
 }
 
+// deadline checks the update deadline against the current continuous clock.
 func deadline(a Attempt, now Clock) error {
 	if now.Boot != a.Started.Boot || now.ContinuousNS < a.Started.ContinuousNS {
 		return ClockUncertain
@@ -313,8 +326,10 @@ func deadline(a Attempt, now Clock) error {
 	return nil
 }
 
+// Restore returns the saved control snapshot used to start the update adapter.
 func (s *Store) Restore(id string, now Clock) (RestoreRequest, error) {
 	var request RestoreRequest
+	// Issue the restore snapshot only for the active attempt within its deadline.
 	_, err := s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		if c.ActiveUpdateID != id || c.State != "IN_FLIGHT" {
 			return Unknown
@@ -335,7 +350,9 @@ func (s *Store) Restore(id string, now Clock) (RestoreRequest, error) {
 	return request, err
 }
 
+// Final validates and commits an update adapter's final control report.
 func (s *Store) Final(id string, raw []byte, now Clock) (Control, error) {
+	// Validate and persist the received final report and its control result.
 	return s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -395,7 +412,9 @@ func (s *Store) Final(id string, raw []byte, now Clock) (Control, error) {
 	})
 }
 
+// Stop records a requested stop and the resulting update-control state.
 func (s *Store) Stop(id, reason string, now Clock) (Control, error) {
+	// Persist interruption for the currently active update.
 	return s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		if c.ActiveUpdateID != id {
 			return StaleReport
@@ -423,7 +442,9 @@ func (s *Store) Stop(id, reason string, now Clock) (Control, error) {
 	})
 }
 
+// Recover reconciles persistent control left by a prior broker process.
 func (s *Store) Recover(now Clock) (Control, error) {
+	// Reconcile the previous process's unresolved update at startup.
 	return s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		if c.ActiveUpdateID == "" {
 			return nil
@@ -448,6 +469,7 @@ func (s *Store) Recover(now Clock) (Control, error) {
 
 // Stop and storage reclamation settle different reservations.
 func (s *Store) Stopped(id string, cleaned bool, now Clock) (Control, error) {
+	// Settle the recorded stop with its cleanup result.
 	return s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -478,6 +500,7 @@ func (s *Store) Stopped(id string, cleaned bool, now Clock) (Control, error) {
 	})
 }
 
+// Attempt returns the persisted attempt by its identifier.
 func (s *Store) Attempt(id string) (Attempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,7 +512,9 @@ func (s *Store) Attempt(id string) (Attempt, error) {
 	return loadAttempt(tx, id)
 }
 
+// CheckDeadline checks whether an update attempt may continue.
 func (s *Store) CheckDeadline(id string, now Clock) error {
+	// Evaluate the attempt deadline using the transactional control state.
 	_, err := s.apply(now, func(tx *sql.Tx, c *Control, now Clock) error {
 		a, err := loadAttempt(tx, id)
 		if err != nil {
@@ -522,6 +547,7 @@ func (s *Store) CheckDeadline(id string, now Clock) error {
 	return err
 }
 
+// Fresh reports whether the adopted definitions are still within the freshness window.
 func Fresh(c Control, now Clock) bool {
 	d := c.Definition
 	return d != nil && now.Valid() && d.Confirmed.Valid() && d.Confirmed.Boot == now.Boot && now.UTC >= d.Confirmed.UTC &&

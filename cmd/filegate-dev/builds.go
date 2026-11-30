@@ -1,3 +1,4 @@
+// Development commands for constructing scan and update artifacts.
 package main
 
 import (
@@ -7,90 +8,98 @@ import (
 	"filegate.local/filegate/internal/buildtools"
 )
 
-func buildScan(repo string, args []string) int {
-	flags := flag.NewFlagSet("build-scan", flag.ContinueOnError)
-	baseline := flags.String("baseline", "", "verified readonly baseline workspace")
-	baselineProof := flags.String("baseline-proof", "", "baseline construction proof")
-	nativeProof := flags.String("native-proof", "", "native monitor proof")
-	nativeBinary := flags.String("native-binary", "", "new qualified native binary, otherwise the verified baseline binary")
-	freshclam := flags.String("freshclam-binary", "", "fixed Go/cgo adapter binary")
-	freshclamBuild := flags.String("freshclam-build", "", "adapter build receipt")
-	verification := flags.String("verification", "", "shared verification root")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *baseline == "" || *baselineProof == "" || *nativeProof == "" || *freshclam == "" || *freshclamBuild == "" {
-		return 2
-	}
-	result, err := buildtools.BuildScan(context.Background(), buildtools.BuildOptions{Repository: repo, Verification: *verification, Baseline: *baseline, BaselineProof: *baselineProof, NativeProof: *nativeProof, NativeBinary: *nativeBinary, FreshclamBinary: *freshclam, FreshclamBuild: *freshclamBuild})
+// emitBuild prints the build result or reports its failure.
+func emitBuild(result map[string]any, err error) int {
 	if err != nil {
 		return fail(err)
 	}
 	return emit(result)
+}
+
+// buildScan constructs a scan build from the supplied baseline and proof.
+func buildScan(repo string, args []string) int {
+	options := buildtools.BuildOptions{Repository: repo}
+	flags := flag.NewFlagSet("build-scan", flag.ContinueOnError)
+	flags.StringVar(&options.Baseline, "baseline", "", "verified readonly baseline workspace")
+	flags.StringVar(&options.BaselineProof, "baseline-proof", "", "baseline construction proof")
+	flags.StringVar(&options.NativeProof, "native-proof", "", "native monitor proof")
+	flags.StringVar(&options.NativeBinary, "native-binary", "", "new qualified native binary, otherwise the verified baseline binary")
+	flags.StringVar(&options.FreshclamBinary, "freshclam-binary", "", "fixed Go/cgo adapter binary")
+	flags.StringVar(&options.FreshclamBuild, "freshclam-build", "", "adapter build receipt")
+	flags.StringVar(&options.Verification, "verification", "", "shared verification root")
+	if flags.Parse(args) != nil || flags.NArg() != 0 ||
+		options.Baseline == "" || options.BaselineProof == "" || options.NativeProof == "" ||
+		options.FreshclamBinary == "" || options.FreshclamBuild == "" {
+		return 2
+	}
+	return emitBuild(buildtools.BuildScan(context.Background(), options))
 }
 
 // buildHost also serves build-guest, which may additionally replace the fixed replaceable guest binaries in the copied image, and
 // build-inspector, which may also replace the ZIP inspector binaries and the reviewed ZIP contract.
 func buildHost(repo string, args []string, name string) int {
+	options := buildtools.BuildOptions{Repository: repo, GuestFixtures: name == "build-guest", Inspector: name == "build-inspector"}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	baseline := flags.String("baseline", "", "existing scan build workspace")
-	nativeProof := flags.String("native-proof", "", "native monitor proof of the baseline build")
-	nativeBinary := flags.String("native-binary", "", "new qualified native binary")
-	replacementProof := flags.String("replacement-native-proof", "", "native monitor proof of the new binary")
-	verification := flags.String("verification", "", "shared verification root")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *baseline == "" || *nativeProof == "" || (*nativeBinary == "") != (*replacementProof == "") {
+	flags.StringVar(&options.Baseline, "baseline", "", "existing scan build workspace")
+	flags.StringVar(&options.NativeProof, "native-proof", "", "native monitor proof of the baseline build")
+	flags.StringVar(&options.NativeBinary, "native-binary", "", "new qualified native binary")
+	flags.StringVar(&options.ReplacementNativeProof, "replacement-native-proof", "", "native monitor proof of the new binary")
+	flags.StringVar(&options.Verification, "verification", "", "shared verification root")
+	if flags.Parse(args) != nil || flags.NArg() != 0 ||
+		options.Baseline == "" || options.NativeProof == "" || (options.NativeBinary == "") != (options.ReplacementNativeProof == "") {
 		return 2
 	}
-	result, err := buildtools.BuildHost(context.Background(), buildtools.BuildOptions{Repository: repo, Verification: *verification, Baseline: *baseline, NativeProof: *nativeProof, NativeBinary: *nativeBinary, ReplacementNativeProof: *replacementProof, GuestFixtures: name == "build-guest", Inspector: name == "build-inspector"})
-	if err != nil {
-		return fail(err)
-	}
-	return emit(result)
+	return emitBuild(buildtools.BuildHost(context.Background(), options))
 }
 
+// buildUpdate constructs the official update runtime from pinned inputs.
 func buildUpdate(repo string, args []string) int {
+	options := buildtools.BuildOptions{Repository: repo}
 	flags := flag.NewFlagSet("build-update", flag.ContinueOnError)
-	baseline := flags.String("baseline-build", "", "derived Go scan build receipt")
-	adapter := flags.String("adapter-build", "", "fixed adapter artifact directory")
-	proof := flags.String("proof", "", "native monitor proof")
-	out := flags.String("out", "", "new external output")
-	freshclam := flags.String("freshclam-binary", "", "fixed Go/cgo adapter binary")
-	freshclamBuild := flags.String("freshclam-build", "", "adapter build receipt")
-	reuse := flags.String("reuse-registration", "", "identical Go update artifact registration")
-	verification := flags.String("verification", "", "shared verification root")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *baseline == "" || *adapter == "" || *proof == "" || *out == "" || *freshclam == "" || *freshclamBuild == "" {
+	flags.StringVar(&options.BaselineBuild, "baseline-build", "", "derived Go scan build receipt")
+	flags.StringVar(&options.AdapterBuild, "adapter-build", "", "fixed adapter artifact directory")
+	flags.StringVar(&options.NativeProof, "proof", "", "native monitor proof")
+	flags.StringVar(&options.Out, "out", "", "new external output")
+	flags.StringVar(&options.FreshclamBinary, "freshclam-binary", "", "fixed Go/cgo adapter binary")
+	flags.StringVar(&options.FreshclamBuild, "freshclam-build", "", "adapter build receipt")
+	flags.StringVar(&options.ReuseRegistration, "reuse-registration", "", "identical Go update artifact registration")
+	flags.StringVar(&options.Verification, "verification", "", "shared verification root")
+	if flags.Parse(args) != nil || flags.NArg() != 0 ||
+		options.BaselineBuild == "" || options.AdapterBuild == "" || options.NativeProof == "" || options.Out == "" ||
+		options.FreshclamBinary == "" || options.FreshclamBuild == "" {
 		return 2
 	}
-	result, err := buildtools.BuildUpdate(context.Background(), buildtools.BuildOptions{Repository: repo, Verification: *verification, BaselineBuild: *baseline, AdapterBuild: *adapter, NativeProof: *proof, Out: *out, FreshclamBinary: *freshclam, FreshclamBuild: *freshclamBuild, ReuseRegistration: *reuse})
-	if err != nil {
-		return fail(err)
-	}
-	return emit(result)
+	return emitBuild(buildtools.BuildUpdate(context.Background(), options))
 }
 
+// buildUpdateHost derives a host build while reusing the registered update guest.
 func buildUpdateHost(repo string, args []string) int {
+	options := buildtools.BuildOptions{Repository: repo}
 	flags := flag.NewFlagSet("build-update-host", flag.ContinueOnError)
-	parent := flags.String("parent-registration", "", "registered normal update runtime")
-	nativeBinary := flags.String("native-binary", "", "new qualified native binary")
-	replacementProof := flags.String("replacement-native-proof", "", "native monitor proof of the new binary")
-	out := flags.String("out", "", "new external output")
-	verification := flags.String("verification", "", "shared verification root")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *parent == "" || *out == "" || (*nativeBinary == "") != (*replacementProof == "") {
+	flags.StringVar(&options.ParentRegistration, "parent-registration", "", "registered normal update runtime")
+	flags.StringVar(&options.NativeBinary, "native-binary", "", "new qualified native binary")
+	flags.StringVar(&options.ReplacementNativeProof, "replacement-native-proof", "", "native monitor proof of the new binary")
+	flags.StringVar(&options.Out, "out", "", "new external output")
+	flags.StringVar(&options.Verification, "verification", "", "shared verification root")
+	if flags.Parse(args) != nil || flags.NArg() != 0 ||
+		options.ParentRegistration == "" || options.Out == "" || (options.NativeBinary == "") != (options.ReplacementNativeProof == "") {
 		return 2
 	}
-	result, err := buildtools.BuildUpdateHost(context.Background(), buildtools.BuildOptions{Repository: repo, Verification: *verification, ParentRegistration: *parent, NativeBinary: *nativeBinary, ReplacementNativeProof: *replacementProof, Out: *out})
-	if err != nil {
-		return fail(err)
-	}
-	return emit(result)
+	return emitBuild(buildtools.BuildUpdateHost(context.Background(), options))
 }
 
+// buildFreshclam builds the offline adapter or checks its pinned inputs.
 func buildFreshclam(repo string, args []string) int {
+	options := buildtools.BuildOptions{Repository: repo}
 	flags := flag.NewFlagSet("build-freshclam", flag.ContinueOnError)
-	verification := flags.String("verification", "", "pinned local build-input root")
-	out := flags.String("out", "", "new external output")
-	checkInputs := flags.Bool("inputs-only", false, "verify pinned offline compiler closure without starting a container")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *verification == "" || (*out == "" && !*checkInputs) {
+	flags.StringVar(&options.Verification, "verification", "", "pinned local build-input root")
+	flags.StringVar(&options.Out, "out", "", "new external output")
+	flags.BoolVar(&options.CheckInputs, "inputs-only", false, "verify pinned offline compiler closure without starting a container")
+	if flags.Parse(args) != nil || flags.NArg() != 0 ||
+		options.Verification == "" || (options.Out == "" && !options.CheckInputs) {
 		return 2
 	}
-	result, err := buildtools.BuildFreshclam(context.Background(), buildtools.BuildOptions{Repository: repo, Verification: *verification, Out: *out, CheckInputs: *checkInputs})
+	result, err := buildtools.BuildFreshclam(context.Background(), options)
 	if result != nil {
 		if code := emit(result); code != 0 {
 			return code

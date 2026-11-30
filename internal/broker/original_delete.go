@@ -1,3 +1,4 @@
+// Explicit deletion of a stored original while retaining its job history.
 package broker
 
 import (
@@ -36,6 +37,7 @@ type originalDeletion struct {
 	File      originalIdentity `json:"file"`
 }
 
+// originalStat records the filesystem identity of the original selected for deletion.
 func originalStat(st unix.Stat_t) originalIdentity {
 	return originalIdentity{uint64(st.Dev), st.Ino, uint32(st.Mode), st.Uid, st.Gid, uint64(st.Nlink), st.Size, st.Mtim.Nano(), st.Ctim.Nano()}
 }
@@ -61,13 +63,14 @@ func (b *Broker) DeleteOriginal(ctx context.Context, jobID string) (Job, error) 
 		return Job{}, err
 	}
 	// The durable intent survives a UI disconnect, and settles only after unlink+sync.
-	j, err = b.finishDeletion(context.Background(), jobID, j.InputReceipt.ObjectID)
+	j, err = b.finishOriginalDeletion(context.Background(), jobID, j.InputReceipt.ObjectID)
 	if err != nil {
 		b.recoveryBlocked = true
 	}
 	return j, err
 }
 
+// originalDeletionJob checks whether the selected job and original can enter delayed deletion.
 func (b *Broker) originalDeletionJob(ctx context.Context, jobID string) (Job, error) {
 	j, err := readJob(ctx, b.db, jobID)
 	if err != nil {
@@ -156,6 +159,7 @@ func (b *Broker) originalDeletionJob(ctx context.Context, jobID string) (Job, er
 	return j, nil
 }
 
+// originalDirectory opens the private original storage directory.
 func (b *Broker) originalDirectory() (*os.File, unix.Stat_t, error) {
 	var identity unix.Stat_t
 	root, err := unix.Open(b.config.DataDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -175,6 +179,7 @@ func (b *Broker) originalDirectory() (*os.File, unix.Stat_t, error) {
 	return f, identity, nil
 }
 
+// captureOriginal checks the current original against its expected deletion identity.
 func captureOriginal(dir *os.File, receipt InputReceipt, missing bool) (originalIdentity, error) {
 	var before, after, named unix.Stat_t
 	fd, err := unix.Openat(int(dir.Fd()), receipt.ObjectID, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -259,6 +264,7 @@ func (b *Broker) beginOriginalDeletion(ctx context.Context, j Job, expiredPrune 
 	return nil
 }
 
+// finishOriginalDeletion resumes or completes a persisted original deletion intent.
 func (b *Broker) finishOriginalDeletion(ctx context.Context, jobID, objectID string) (Job, error) {
 	j, err := b.originalDeletionJob(ctx, jobID)
 	if err != nil || j.InputReceipt.ObjectID != objectID {

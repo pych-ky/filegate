@@ -1,11 +1,10 @@
+// Paginated release receipt history for one job.
 package broker
 
 import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/hex"
-	"strings"
 )
 
 type JobReleasePage struct {
@@ -20,17 +19,10 @@ type releaseHistoryCursor struct {
 	ReleaseID string `json:"release_id"`
 }
 
-func releaseHistoryID(id, prefix string) bool {
-	if !strings.HasPrefix(id, prefix) || len(id) != len(prefix)+32 {
-		return false
-	}
-	decoded, err := hex.DecodeString(id[len(prefix):])
-	return err == nil && hex.EncodeToString(decoded) == id[len(prefix):]
-}
-
+// JobReleases returns a page of release history for the selected job.
 func (b *Broker) JobReleases(ctx context.Context, jobID, cursor string, limit int) (JobReleasePage, error) {
 	out := JobReleasePage{SchemaVersion: "4", Releases: []ReleaseReceipt{}}
-	if !releaseHistoryID(jobID, "job_") || limit < 1 || limit > 100 {
+	if !validGeneratedID(jobID, "job_") || limit < 1 || limit > 100 {
 		return out, failure("INVALID_REQUEST", 400)
 	}
 	if len(cursor) > 256 {
@@ -42,7 +34,7 @@ func (b *Broker) JobReleases(ctx context.Context, jobID, cursor string, limit in
 		body, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
 		var point releaseHistoryCursor
 		if err != nil || strictJSON(body, &point) != nil || point.Version != 1 || point.JobID != jobID ||
-			!releaseHistoryID(point.ReleaseID, "release_") || !bytes.Equal(body, encode(point)) ||
+			!validGeneratedID(point.ReleaseID, "release_") || !bytes.Equal(body, encode(point)) ||
 			base64.RawURLEncoding.EncodeToString(body) != cursor {
 			return out, failure("INVALID_CURSOR", 400)
 		}
@@ -67,7 +59,7 @@ func (b *Broker) JobReleases(ctx context.Context, jobID, cursor string, limit in
 	ids := make([]string, 0, limit+1)
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) != nil || !releaseHistoryID(id, "release_") {
+		if rows.Scan(&id) != nil || !validGeneratedID(id, "release_") {
 			return out, storageError()
 		}
 		ids = append(ids, id)

@@ -1,3 +1,4 @@
+// Definition validation for the scan bridge.
 package vmbridge
 
 import (
@@ -14,6 +15,7 @@ var updateID = regexp.MustCompile(`^update_[0-9a-f]{32}$`)
 var bootID = regexp.MustCompile(`^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
 var definitionName = regexp.MustCompile(`^(?:main|daily|bytecode)\.(?:cvd|cld)$`)
 
+// definition checks the definition supplied in a scan request.
 func definition(value any, dataDirectory string) bool {
 	m, ok := value.(object)
 	if !ok || !fields(m, "update_id generation confirmed manifest_sha256 image_manifest_sha256 image_path image profile binding") {

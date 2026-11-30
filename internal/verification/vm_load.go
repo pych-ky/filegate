@@ -1,3 +1,4 @@
+// Verify VM load and capacity boundaries with synthetic inputs.
 package verification
 
 import (
@@ -13,7 +14,10 @@ import (
 	"filegate.local/filegate/internal/hostvm"
 )
 
+// init registers the VM load and capacity suites.
 func init() { Register("load", runVMLoad); Register("capacity-boundaries", runVMCapacity) }
+
+// vmRepack repacks an archive for a synthetic load input.
 func vmRepack(body []byte, part, start, end, replacement string) []byte {
 	source, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	Must(err)
@@ -49,6 +53,8 @@ func vmRepack(body []byte, part, start, end, replacement string) []byte {
 	}
 	return out.Bytes()
 }
+
+// vmLoadInputs prepares the corpus cases for the load suite.
 func vmLoadInputs(h *Harness) []Object {
 	root := vmCorpus(h)
 	office := vmCorpusCases(h, root, "ooxml", []string{"docx_plain", "xlsx_values"})
@@ -106,6 +112,8 @@ func vmLoadInputs(h *Harness) []Object {
 	WriteJSON(filepath.Join(h.Out, "input-manifest.json"), inputs)
 	return inputs
 }
+
+// runVMLoad verifies VM behavior under the selected fixture load.
 func runVMLoad(h *Harness) {
 	VerifyBinaryProof(h)
 	s := newVMSuite(h)
@@ -162,6 +170,8 @@ func runVMLoad(h *Harness) {
 	h.Record["measurements"] = measurements
 	h.Record["not_demonstrated"] = []string{"AV scan performance", "customer material", "RSS peak during intake", "concurrent update/release", "GUI performance"}
 }
+
+// vmCopyLarge copies a large fixture and sync the destination.
 func vmCopyLarge(source, destination string) {
 	Must(os.MkdirAll(filepath.Dir(destination), 0700))
 	input, err := os.Open(source)
@@ -174,6 +184,8 @@ func vmCopyLarge(source, destination string) {
 	Must(output.Sync())
 	Must(output.Close())
 }
+
+// vmLedger records the resource counts for capacity verification.
 func vmLedger(h *Harness) Object {
 	value := Object{}
 	for _, table := range []string{"objects", "reservations", "runtime_runs", "resource_pins", "scan_queue"} {
@@ -191,6 +203,8 @@ func vmLedger(h *Harness) Object {
 	}
 	return value
 }
+
+// vmCapacityInputs validates and collect the supplied capacity fixtures.
 func vmCapacityInputs(h *Harness) []Object {
 	proofPath := h.Paths["fixture-proof"]
 	h.Check("capacity_fixture_proof_required", proofPath != "")
@@ -256,6 +270,8 @@ func vmCapacityInputs(h *Harness) []Object {
 	h.Record["fixture_source"] = "new_reproducible_candidate_generation_bound_to_capacity_fixtures_go"
 	return result
 }
+
+// runVMCapacity verifies the capacity boundary results with the selected VM.
 func runVMCapacity(h *Harness) {
 	VerifyBinaryProof(h)
 	s := newVMSuite(h)

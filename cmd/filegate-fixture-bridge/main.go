@@ -1,3 +1,4 @@
+// Launch entry for the update fixture bridge.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// main validates fixture relay arguments and starts the fixture bridge.
 func main() {
 	unix.Umask(0077)
 	flags := flag.NewFlagSet("filegate-fixture-bridge", flag.ContinueOnError)

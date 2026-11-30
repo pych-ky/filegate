@@ -1,3 +1,4 @@
+// Update runtime registration and request binding.
 package updaterunner
 
 import (
@@ -76,12 +77,15 @@ type fileIdentity struct {
 	ChangedNS  int64  `json:"changed_ns"`
 }
 
+// identity records identifying information for the file.
 func identity(s unix.Stat_t) fileIdentity {
 	return fileIdentity{uint64(s.Dev), s.Ino, uint32(s.Mode), s.Uid, s.Gid, uint64(s.Nlink), s.Size, s.Mtim.Sec*1e9 + s.Mtim.Nsec, s.Ctim.Sec*1e9 + s.Ctim.Nsec}
 }
 
+// invalid constructs an update validation error.
 func invalid(reason string) error { return errors.New(reason) }
 
+// strict decodes the expected JSON structure.
 func strict(body []byte, value any) error {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
@@ -91,6 +95,7 @@ func strict(body []byte, value any) error {
 	return nil
 }
 
+// fields checks the object against the specified field names.
 func fields(value object, names string) bool {
 	keys := strings.Fields(names)
 	if len(value) != len(keys) {
@@ -104,16 +109,19 @@ func fields(value object, names string) bool {
 	return true
 }
 
+// canonical checks whether the path is canonical.
 func canonical(path string) bool {
 	actual, err := filepath.EvalSymlinks(path)
 	return err == nil && filepath.IsAbs(path) && filepath.Clean(path) == path && actual == path
 }
 
+// hash hashes the bytes for comparison with the manifest.
 func hash(body []byte) string {
 	d := sha256.Sum256(body)
 	return hex.EncodeToString(d[:])
 }
 
+// owned verifies file ownership and access mode.
 func owned(path string, kind, mode uint32) (unix.Stat_t, error) {
 	var s unix.Stat_t
 	if err := unix.Lstat(path, &s); err != nil {
@@ -125,6 +133,7 @@ func owned(path string, kind, mode uint32) (unix.Stat_t, error) {
 	return s, nil
 }
 
+// sourcePin checks a source against its recorded pin.
 func sourcePin(path, expected string) (fileIdentity, error) {
 	var empty fileIdentity
 	if !canonical(path) || !digestPattern.MatchString(expected) {
@@ -152,6 +161,7 @@ func sourcePin(path, expected string) (fileIdentity, error) {
 	return identity(before), nil
 }
 
+// registration reads and validates a runtime registration.
 func registration(path string, verifyPins bool) (Manifest, []byte, map[string]fileIdentity, error) {
 	var m Manifest
 	if !filepath.IsAbs(path) || filepath.Base(path) != "update-runtime.json" || !canonical(filepath.Dir(path)) {
@@ -222,6 +232,7 @@ func registration(path string, verifyPins bool) (Manifest, []byte, map[string]fi
 	return m, body, pins, nil
 }
 
+// readPinned reads a file matching its recorded digest.
 func readPinned(path, expected string, maximum int64) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -240,14 +251,17 @@ func readPinned(path, expected string, maximum int64) ([]byte, error) {
 	return body, nil
 }
 
+// load loads the registered update and request.
 func load(manifestPath, requestPath string) (Manifest, Request, object, string, error) {
 	return loadBound(manifestPath, requestPath, false, "")
 }
 
+// loadRecovery loads the update against its recovery digest.
 func loadRecovery(manifestPath, requestPath, recoverySHA string) (Manifest, Request, object, string, error) {
 	return loadBound(manifestPath, requestPath, true, recoverySHA)
 }
 
+// loadBound loads the runtime and request with the selected binding.
 func loadBound(manifestPath, requestPath string, recovering bool, recoverySHA string) (Manifest, Request, object, string, error) {
 	m, manifestBody, _, err := registration(manifestPath, false)
 	var r Request

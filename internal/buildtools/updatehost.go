@@ -1,3 +1,4 @@
+// Host-only update runtime derivation and registration checks.
 package buildtools
 
 import (
@@ -6,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,15 +27,9 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 	if (options.NativeBinary == "") != (options.ReplacementNativeProof == "") {
 		return nil, errors.New("native binary and replacement proof must be specified together")
 	}
-	repository, err := Repository(options.Repository)
+	repository, verification, err := buildPaths(options)
 	if err != nil {
 		return nil, err
-	}
-	verification := options.Verification
-	if verification == "" {
-		if verification, err = DefaultVerification(); err != nil {
-			return nil, err
-		}
 	}
 	parentPath, err := canonical(options.ParentRegistration)
 	if err != nil {
@@ -85,20 +81,8 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
-	adopted, err := object(filepath.Join(repository, "experiments/av/adopted-bindings.json"))
-	if err != nil {
-		return nil, err
-	}
-	evidence, err := nested(adopted, "evidence")
-	if err != nil {
-		return nil, err
-	}
-	adapterReference, err := nested(evidence, "adapter_manifest")
-	if err != nil {
-		return nil, err
-	}
 	adapterManifest, parentWorkspace, parentBuildPath := str(parent, "adapter_manifest"), str(parent, "workspace"), str(parent, "build")
-	if !sameJSON(parent["image_tools"], tools) || len(parentPins) < 16 || len(parentPins) > 512 || !validSHA(str(adapterReference, "sha256")) || parentPins[adapterManifest] != str(adapterReference, "sha256") {
+	if !sameJSON(parent["image_tools"], tools) || len(parentPins) < 16 || len(parentPins) > 512 || parentPins[adapterManifest] != adapterManifestSHA256 {
 		return nil, errors.New("UPDATE_PARENT_REGISTRATION_INVALID")
 	}
 	for _, path := range []string{str(parent, "runner"), str(parent, "helper"), str(parent, "proof"), parentBuildPath, adapterManifest, tools["mke2fs"], tools["debugfs"], tools["mke2fs_config"]} {
@@ -226,28 +210,19 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 	if err = verifyPins(relativeToAbsolute(repository, current)); err != nil {
 		return nil, err
 	}
+	delete(current, retiredAdapterBindings)
+	delete(current, retiredDriverFailureModes)
 
 	guestClosure, helperClosure := map[string]bool{}, map[string]bool{}
 	for _, target := range []struct {
 		goos, module, pkg string
 		closure           map[string]bool
 	}{{"linux", ".", "./cmd/filegate-update-worker", guestClosure}, {"linux", "experiments/vm", ".", guestClosure}, {"darwin", ".", "./cmd/filegate-update-bridge", helperClosure}} {
-		listed, _, err := command(ctx, filepath.Join(repository, target.module), goEnvironment(target.goos), "go", "list", "-deps", "-f", "{{.Dir}}{{range .GoFiles}}|{{.}}{{end}}{{range .CgoFiles}}|{{.}}{{end}}{{range .SFiles}}|{{.}}{{end}}{{range .HFiles}}|{{.}}{{end}}{{range .CFiles}}|{{.}}{{end}}{{range .EmbedFiles}}|{{.}}{{end}}{{with .Module}}{{if .GoMod}}|{{.GoMod}}{{end}}{{end}}", target.pkg)
+		inputs, err := goSourceInputs(ctx, repository, target.goos, target.module, target.pkg)
 		if err != nil {
 			return nil, err
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(listed)), "\n") {
-			fields := strings.Split(line, "|")
-			for _, file := range fields[1:] {
-				path := file
-				if !filepath.IsAbs(path) {
-					path = filepath.Join(fields[0], file)
-				}
-				if name, err := filepath.Rel(repository, path); err == nil && within(path, repository) {
-					target.closure[filepath.ToSlash(name)] = true
-				}
-			}
-		}
+		maps.Copy(target.closure, inputs)
 	}
 	// go.sum binds the module-cache packages the helper compiles.
 	helperClosure["go.sum"] = true
@@ -259,6 +234,9 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 		}
 		name, _ := filepath.Rel(parentWorkspace, path)
 		name = filepath.ToSlash(name)
+		if name == retiredAdapterBindings || name == retiredDriverFailureModes {
+			continue
+		}
 		seen[name] = true
 		now, err := SHA(filepath.Join(repository, filepath.FromSlash(name)))
 		if err != nil {
@@ -273,6 +251,7 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 			changed = append(changed, map[string]any{"path": name, "parent_sha256": nil, "sha256": hash})
 		}
 	}
+	// Order changed source entries by path for the receipt.
 	sort.Slice(changed, func(i, j int) bool { return changed[i]["path"].(string) < changed[j]["path"].(string) })
 	helperChanged := []string{}
 	var acceptedContract map[string]any
@@ -431,6 +410,9 @@ func BuildUpdateHost(ctx context.Context, options BuildOptions) (map[string]any,
 		hash := expected.(string)
 		if within(path, parentWorkspace) {
 			name, _ := filepath.Rel(parentWorkspace, path)
+			if name = filepath.ToSlash(name); name == retiredAdapterBindings || name == retiredDriverFailureModes {
+				continue
+			}
 			path = filepath.Join(repository, name)
 			hash = mustSHA(path)
 		}
@@ -533,6 +515,7 @@ func debugfsAbsent(ctx context.Context, debugfs, image, path string) error {
 	return errors.New("UPDATE_IMAGE_ABSENCE_UNVERIFIED")
 }
 
+// verifyAdapterLibrary verifies that the adapter manifest pins the selected library.
 func verifyAdapterLibrary(manifest, library string) error {
 	body, err := os.ReadFile(manifest)
 	if err != nil {
@@ -562,6 +545,7 @@ func verifyAdapterLibrary(manifest, library string) error {
 	return nil
 }
 
+// exactKeys requires all and only the listed JSON object keys.
 func exactKeys(value map[string]any, names string) bool {
 	keys := strings.Fields(names)
 	if len(value) != len(keys) {
@@ -575,7 +559,9 @@ func exactKeys(value map[string]any, names string) bool {
 	return true
 }
 
+// sameJSON compares JSON values independent of the Go types used to represent them.
 func sameJSON(a, b any) bool {
+	// Round-trip each value through generic JSON types before encoding it for comparison.
 	normalize := func(value any) ([]byte, error) {
 		body, err := json.Marshal(value)
 		if err != nil {
@@ -592,6 +578,7 @@ func sameJSON(a, b any) bool {
 	return e == nil && f == nil && bytes.Equal(x, y)
 }
 
+// relativeToAbsolute turns receipt-relative source keys into absolute paths for verification.
 func relativeToAbsolute(base string, rows map[string]string) map[string]string {
 	result := map[string]string{}
 	for name, hash := range rows {

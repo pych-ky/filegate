@@ -1,3 +1,4 @@
+// AV input and temporary-directory I/O checks.
 package fixtures
 
 import (
@@ -9,10 +10,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// avCheckIO records whether required input reads and temporary writes succeed.
 func avCheckIO(input, temp string) map[string]any {
 	checks := map[string]any{}
 	complete := true
 	for _, id := range []string{"input_read", "temp_create_write_sync"} {
+		// Run the current I/O check and return its error for reporting.
 		err := func() error {
 			if id == "input_read" {
 				fd, err := unix.Open(input, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -44,10 +47,10 @@ func avCheckIO(input, temp string) map[string]any {
 		row := map[string]any{"complete": err == nil, "errno": 0}
 		if err != nil {
 			complete = false
+			name := "UNKNOWN"
 			var number unix.Errno
 			if errors.As(err, &number) {
 				row["errno"] = int(number)
-				name := "UNKNOWN"
 				switch number {
 				case unix.EACCES:
 					name = "EACCES"
@@ -58,10 +61,8 @@ func avCheckIO(input, temp string) map[string]any {
 				case unix.EIO:
 					name = "EIO"
 				}
-				row["error_name"] = name
-			} else {
-				row["error_name"] = "UNKNOWN"
 			}
+			row["error_name"] = name
 		}
 		checks[id] = row
 	}

@@ -1,3 +1,4 @@
+// Validation and normalization of the adapter's final report.
 package update
 
 import (
@@ -21,8 +22,10 @@ type Final struct {
 	SHA256         string
 }
 
+// sha256Text returns the lowercase hexadecimal SHA-256 digest of bytes.
 func sha256Text(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 
+// ascii checks that a bounded string contains only printable ASCII.
 func ascii(value string, maximum int) bool {
 	if len(value) > maximum {
 		return false
@@ -35,6 +38,7 @@ func ascii(value string, maximum int) bool {
 	return true
 }
 
+// SnapshotBytes serializes the validated adapter state in its canonical representation.
 func SnapshotBytes(s Snapshot) ([]byte, error) {
 	if s.SchemaVersion != 1 || s.Engine != Engine || s.Adapter != Adapter || !uuidPattern.MatchString(s.UUID) ||
 		s.RetryAfterUTC < 0 || s.MaxRetryAfterUTC < s.RetryAfterUTC || s.MaxRetryAfterUTC > MaxUTC || !ascii(s.LastRay, 20) {
@@ -55,6 +59,7 @@ func SnapshotBytes(s Snapshot) ([]byte, error) {
 	return data, nil
 }
 
+// readValue reads a bounded JSON value and rejects duplicate object keys.
 func readValue(d *json.Decoder, depth int) (any, error) {
 	if depth > 32 {
 		return nil, Invalid
@@ -109,6 +114,7 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 	}
 }
 
+// decode validates and reads a single JSON value within the specified size.
 func decode(data []byte, limit int) (map[string]any, error) {
 	if len(data) > limit {
 		return nil, Invalid
@@ -129,6 +135,7 @@ func decode(data []byte, limit int) (map[string]any, error) {
 	return result, nil
 }
 
+// object reads a JSON object and checks that its keys match the expected schema.
 func object(value any, fields string) (map[string]any, bool) {
 	m, ok := value.(map[string]any)
 	keys := strings.Fields(fields)
@@ -143,6 +150,7 @@ func object(value any, fields string) (map[string]any, bool) {
 	return m, true
 }
 
+// number reads a JSON number within the supplied integer limits.
 func number(value any, maximum int64) (int64, bool) {
 	n, ok := value.(json.Number)
 	if !ok {
@@ -152,9 +160,13 @@ func number(value any, maximum int64) (int64, bool) {
 	return result, err == nil && result >= 0 && result <= maximum
 }
 
+// textValue reads a string field from the reported object.
 func textValue(value any) (string, bool) { s, ok := value.(string); return s, ok }
-func boolValue(value any) (bool, bool)   { b, ok := value.(bool); return b, ok }
 
+// boolValue reads a required boolean field from the reported object.
+func boolValue(value any) (bool, bool) { b, ok := value.(bool); return b, ok }
+
+// parseSnapshot validates and projects the adapter's persistent control snapshot.
 func parseSnapshot(value any) (Snapshot, []byte, error) {
 	m, ok := object(value, "schema_version engine adapter uuid retry_after_utc max_retry_after_utc last_ray")
 	if !ok {
@@ -175,6 +187,7 @@ func parseSnapshot(value any) (Snapshot, []byte, error) {
 	return s, data, err
 }
 
+// httpDate converts an HTTP Retry-After date into a UTC timestamp.
 func httpDate(raw string) (int64, error) {
 	t, err := http.ParseTime(raw)
 	if err != nil || t.Unix() < 0 || t.Unix() > MaxUTC {
@@ -183,6 +196,7 @@ func httpDate(raw string) (int64, error) {
 	return t.Unix(), nil
 }
 
+// ValidateFinal checks the adapter result and derives the accepted control snapshot and retry delay.
 func ValidateFinal(data []byte, now Clock, previous Snapshot, binding Binding) (Final, error) {
 	var final Final
 	r, err := decode(data, 1<<20)

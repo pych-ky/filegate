@@ -1,3 +1,4 @@
+// Verify that closed release gates preserve jobs and destinations.
 package verification
 
 import (
@@ -5,7 +6,10 @@ import (
 	"path/filepath"
 )
 
+// init registers the release-gate suite.
 func init() { Register("release", runRelease) }
+
+// QueryObjects decodes the first column of each result row as a JSON object.
 func QueryObjects(h *Harness, query string, args ...any) []any {
 	values := []any{}
 	for _, row := range h.Query(query, args...) {
@@ -20,14 +24,18 @@ func QueryObjects(h *Harness, query string, args ...any) []any {
 	}
 	return values
 }
+
+// runRelease checks release denials, destination controls, and retained data.
 func runRelease(h *Harness) {
 	h.Record["scope"] = "release_gate_and_destination_control_no_publication"
 	destination := filepath.Join(h.Temporary, "output-not-created")
 	observations := []Object{}
+	// Record each release observation in order.
 	observe := func(name string, status int, response any) {
 		observations = append(observations, Object{"name": name, "status": status, "response": response})
 		WriteJSON(filepath.Join(h.Out, "observations.json"), observations)
 	}
+	// Record the release state and output directory.
 	snapshot := func(name string) Object {
 		value := Object{}
 		for _, table := range []string{"releases", "release_publication_attempts", "release_authorizations", "release_reservations", "release_tombstones"} {
@@ -42,6 +50,7 @@ func runRelease(h *Harness) {
 		WriteJSON(filepath.Join(h.Out, name+".json"), value)
 		return value
 	}
+	// Start the broker with the test destination and record its health.
 	start := func() Object {
 		health := h.Start("--release-destination", "fixture="+destination)
 		observe("health", 200, health)

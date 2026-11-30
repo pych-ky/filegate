@@ -1,3 +1,4 @@
+// Serve synthetic HTTPS responses for local URL intake verification.
 package main
 
 import (
@@ -19,12 +20,16 @@ import (
 
 const body = "FileGate synthetic HTTPS intake fixture.\n"
 
+// main starts the local HTTPS fixture and reports request counts at shutdown.
 func main() {
 	var mu sync.Mutex
 	counts := map[string]int{}
+	// Serve the selected fixture response and count each request.
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Path
-		if name != "/ok" && name != "/hash" && name != "/broken" && name != "/status" {
+		switch name {
+		case "/ok", "/hash", "/broken", "/status":
+		default:
 			name = "unexpected"
 		}
 		mu.Lock()

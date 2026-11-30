@@ -1,3 +1,4 @@
+// Validation and projection of active scan progress.
 package broker
 
 import (
@@ -16,6 +17,7 @@ type ScanProgress struct {
 	AVNormalResultCount  *int   `json:"av_normal_result_count"`
 }
 
+// scanProgress decodes and validates one scan progress event.
 func (b *Broker) scanProgress(run *scanRun, body json.RawMessage) error {
 	var value ScanProgress
 	if len(body) > 1024 || strictJSON(body, &value) != nil {
@@ -58,6 +60,7 @@ func (b *Broker) scanProgress(run *scanRun, body json.RawMessage) error {
 	return nil
 }
 
+// progressMatchesReport checks that final progress counts agree with the report.
 func (b *Broker) progressMatchesReport(run *scanRun, report scanReport) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

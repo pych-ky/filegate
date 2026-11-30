@@ -1,3 +1,4 @@
+// Build receipts for the native watchdog proof.
 package nativeproof
 
 import (
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Build builds the proof artifacts and records their source pins.
 func Build(ctx context.Context, repo, out string) (report object, returned error) {
 	if _, err := canonical(repo); err != nil {
 		return nil, err
@@ -24,6 +26,7 @@ func Build(ctx context.Context, repo, out string) (report object, returned error
 	binary := filepath.Join(out, "integrated-watchdog")
 	source := filepath.Join(repo, "experiments/host/integrated_watchdog.m")
 	report = object{"schema": 1, "kind": "go_native_monitor_build", "passed": false, "source_path": source, "source_sha256": pins["experiments/host/integrated_watchdog.m"], "go_sources_sha256": pins, "binary": binary, "python_dependency": false}
+	// Recheck source pins when the build returns.
 	defer func() {
 		if err := verifyPins(repo, pins); err != nil {
 			report["passed"] = false
@@ -66,6 +69,7 @@ func Build(ctx context.Context, repo, out string) (report object, returned error
 	return report, nil
 }
 
+// buildBinding checks that the build receipt matches the repository.
 func buildBinding(repo, directory string) (*hostvm.Runtime, object, error) {
 	if _, err := canonical(repo); err != nil {
 		return nil, nil, err

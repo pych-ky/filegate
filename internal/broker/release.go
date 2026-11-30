@@ -1,3 +1,4 @@
+// Release authorization, idempotency and abort requests.
 package broker
 
 import (
@@ -10,6 +11,7 @@ import (
 	"time"
 )
 
+// readRelease loads a release record and validates its persisted identity and receipt.
 func readRelease(ctx context.Context, q queryer, id string) (releaseRecord, error) {
 	var r releaseRecord
 	var body []byte
@@ -35,6 +37,7 @@ func readRelease(ctx context.Context, q queryer, id string) (releaseRecord, erro
 	return r, nil
 }
 
+// validReleaseRecord checks that the release's state, evidence and receipt agree.
 func validReleaseRecord(r releaseRecord) bool {
 	for _, identity := range []*releaseIdentity{r.Destination.Identity, r.Destination.Staging} {
 		if identity == nil || identity.Device == "" || identity.Inode == 0 || identity.Birth == "" {
@@ -63,6 +66,7 @@ func validReleaseRecord(r releaseRecord) bool {
 	return false
 }
 
+// writeRelease persists a release record and its receipt within an existing transaction.
 func writeRelease(ctx context.Context, tx *sql.Tx, r releaseRecord) error {
 	finalized := int64(0)
 	if r.Receipt.ResourcesFinalized {
@@ -78,6 +82,7 @@ func writeRelease(ctx context.Context, tx *sql.Tx, r releaseRecord) error {
 	return nil
 }
 
+// saveRelease commits an updated release record in its own transaction.
 func (b *Broker) saveRelease(ctx context.Context, r releaseRecord) error {
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -93,9 +98,12 @@ func (b *Broker) saveRelease(ctx context.Context, r releaseRecord) error {
 	return nil
 }
 
+// releaseTempName derives the temporary filename for a release generation.
 func releaseTempName(id string, generation int) string {
 	return fmt.Sprintf("%s.%d.partial", id, generation)
 }
+
+// releaseFormat checks whether the authorized format can be used as the release suffix.
 func releaseFormat(format string) bool {
 	switch format {
 	case "zip", "txt", "png", "jpeg", "pdf", "docx", "xlsx", "pptx":
@@ -104,6 +112,7 @@ func releaseFormat(format string) bool {
 	return false
 }
 
+// Release creates or replays an authorized release for a job and destination.
 func (b *Broker) Release(ctx context.Context, jobID, destination, key string) (ReleaseReceipt, error) {
 	if !identifier(jobID) || !identifier(destination) || len(key) < 1 || len(key) > 256 || strings.ContainsRune(key, 0) {
 		return ReleaseReceipt{}, failure("INVALID_REQUEST", 400)
@@ -162,6 +171,7 @@ func (b *Broker) Release(ctx context.Context, jobID, destination, key string) (R
 	if !Stage0Passed {
 		return ReleaseReceipt{}, failure("INCOMPLETE_REQUIRED_CHECKS", 409)
 	}
+	// Admit the authorization transaction within the database budget.
 	authorization, err := b.currentReleaseAuthorization(ctx, j, func(tx *sql.Tx) error { return b.databaseBudget(tx) })
 	if err != nil {
 		return ReleaseReceipt{}, err
@@ -181,6 +191,7 @@ func (b *Broker) currentReleaseAuthorization(ctx context.Context, j Job, admit f
 	return b.releaseAuthorization(ctx, j, admit, nil)
 }
 
+// releaseAuthorization derives the binding required to authorize release of the job's original.
 func (b *Broker) releaseAuthorization(ctx context.Context, j Job, admit func(*sql.Tx) error, v *releaseView) (releaseBinding, error) {
 	if !Stage0Passed || !j.Terminal() || j.Verdict != "PASS" || !j.Coverage.RequiredChecksComplete || !j.RuntimeCleanupComplete || j.InputReceipt == nil || !j.InputReceipt.ContentAvailable {
 		return releaseBinding{}, failure("INCOMPLETE_REQUIRED_CHECKS", 409)
@@ -188,6 +199,7 @@ func (b *Broker) releaseAuthorization(ctx context.Context, j Job, admit func(*sq
 	return b.authorizedReleaseBinding(ctx, j, admit, v)
 }
 
+// GetRelease returns the persisted receipt with the current output state.
 func (b *Broker) GetRelease(ctx context.Context, id string) (ReleaseReceipt, error) {
 	if !identifier(id) {
 		return ReleaseReceipt{}, failure("INVALID_REQUEST", 400)
@@ -204,6 +216,7 @@ func (b *Broker) GetRelease(ctx context.Context, id string) (ReleaseReceipt, err
 	return b.releaseReceiptLocked(r), nil
 }
 
+// requestReleaseAbort records an abort request for a release that has not reached a final state.
 func requestReleaseAbort(r *releaseRecord) {
 	if r.terminal() || r.Receipt.AbortRequested {
 		return
@@ -216,6 +229,7 @@ func requestReleaseAbort(r *releaseRecord) {
 	r.Receipt.ReasonCodes = []string{"RELEASE_ABORT_REQUESTED"}
 }
 
+// AbortRelease requests cancellation and reports the resulting release receipt.
 func (b *Broker) AbortRelease(ctx context.Context, id string) (ReleaseReceipt, error) {
 	if !identifier(id) {
 		return ReleaseReceipt{}, failure("INVALID_REQUEST", 400)
@@ -247,6 +261,7 @@ func (b *Broker) AbortRelease(ctx context.Context, id string) (ReleaseReceipt, e
 	return receipt, nil
 }
 
+// releaseReceiptLocked projects the persisted release record into its current receipt.
 func (b *Broker) releaseReceiptLocked(r releaseRecord) ReleaseReceipt {
 	receipt := releaseResponseReceipt(r.Receipt)
 	receipt.HTTPStatus = 202

@@ -1,3 +1,4 @@
+// Host bridge for product and fixture scan requests.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// main validates relay arguments and selects the product or fixture bridge.
 func main() {
 	unix.Umask(0077)
 	if len(os.Args) < 2 {

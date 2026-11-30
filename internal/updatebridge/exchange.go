@@ -1,3 +1,4 @@
+// Monitored transfer of update requests and candidate definitions.
 package updatebridge
 
 import (
@@ -28,6 +29,7 @@ type exchange struct {
 	writeMu                           sync.Mutex
 }
 
+// Run handles the bridge invocation for an update.
 func Run(directory, requestPath, requestSHA string, input io.Reader, output io.Writer) error {
 	v, body, err := readControl(requestPath, 16384)
 	r, ok := v.(object)
@@ -79,6 +81,7 @@ func Run(directory, requestPath, requestSHA string, input io.Reader, output io.W
 	return err
 }
 
+// relay relays an update protocol message.
 func (x *exchange) relay(value any) error {
 	body, err := encoded(value)
 	if err != nil || len(body) > 65536 {
@@ -90,6 +93,7 @@ func (x *exchange) relay(value any) error {
 	return err
 }
 
+// boundedLine reads a line within the message limit.
 func boundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 	for {
@@ -107,6 +111,7 @@ func boundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// receive receives and decodes a guest message.
 func receive(connection net.Conn, reader *bufio.Reader) (object, error) {
 	if err := connection.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return nil, err
@@ -123,6 +128,7 @@ func receive(connection net.Conn, reader *bufio.Reader) (object, error) {
 	return m, nil
 }
 
+// send sends a message to the connected guest.
 func send(connection net.Conn, value any) error {
 	body, err := encoded(value)
 	if err != nil {
@@ -152,6 +158,7 @@ type candidate struct {
 	size   int64
 }
 
+// transfer runs the candidate transfer over the monitored connection.
 func (x *exchange) transfer(input io.Reader) error {
 	channel := filepath.Join(x.run, "channel.sock")
 	until := time.Now().Add(10 * time.Second)
@@ -193,6 +200,7 @@ func (x *exchange) transfer(input io.Reader) error {
 	failure := make(chan error, 1)
 	done := make(chan struct{})
 	stopped := make(chan struct{})
+	// Forward workspace observations and queue other guest messages.
 	go func() {
 		defer close(stopped)
 		for {
@@ -219,6 +227,7 @@ func (x *exchange) transfer(input io.Reader) error {
 			}
 		}
 	}()
+	// Close the connection and wait for the monitor to finish.
 	defer func() { close(done); connection.Close(); <-stopped }()
 	id := x.requested["attempt_id"].(string)
 	if err = send(connection, object{"job_id": "update_" + id, "attempt_id": id, "sha256": digest(nil), "byte_size": 0, "policy_digest": updateProfile, "fixture": "product-update"}); err != nil {
@@ -227,6 +236,7 @@ func (x *exchange) transfer(input io.Reader) error {
 	var report object
 	var network *os.File
 	var active *candidate
+	// Close any outstanding network resources.
 	defer func() {
 		if network != nil {
 			network.Close()
@@ -457,6 +467,7 @@ func (x *exchange) transfer(input io.Reader) error {
 	return errInvalid
 }
 
+// verifyCandidate checks the candidate received from the guest.
 func verifyCandidate(path string, row object) error {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

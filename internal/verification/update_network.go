@@ -1,3 +1,4 @@
+// Verify network update behavior and record durable update state.
 package verification
 
 import (
@@ -13,11 +14,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// init registers the network update and retained-state suites.
 func init() {
 	Register("update-network", runUpdateNetwork)
 	Register("update-network-state", observeUpdateNetworkState)
 }
 
+// observeUpdateNetworkState reads and record the supplied update state directory.
 func observeUpdateNetworkState(h *Harness) {
 	directory := h.Paths["state-directory"]
 	h.Check("existing_state_supplied", directory != "")
@@ -41,6 +44,8 @@ func observeUpdateNetworkState(h *Harness) {
 	h.Check("official_binding_retained", Get(before, "control", "binding", "fixture_only") == false)
 	WriteJSON(filepath.Join(h.Out, "durable-state.json"), before)
 }
+
+// BackupDatabase snapshots the SQLite database to a separate file.
 func BackupDatabase(source, target string, stopped bool) Object {
 	dsn := "file:" + source + "?mode=ro"
 	immutable := stopped && !Exists(source+"-wal") && !Exists(source+"-shm")
@@ -62,7 +67,9 @@ func BackupDatabase(source, target string, stopped bool) Object {
 	targetConn, err := dst.Conn(ctx)
 	Must(err)
 	defer targetConn.Close()
+	// Access the destination connection for the backup.
 	Must(targetConn.Raw(func(target any) error {
+		// Copy the source SQLite connection into the backup.
 		return sourceConn.Raw(func(source any) error {
 			backup, err := target.(*sqlite3.SQLiteConn).Backup("main", source.(*sqlite3.SQLiteConn), "main")
 			if err != nil {
@@ -91,6 +98,8 @@ func BackupDatabase(source, target string, stopped bool) Object {
 	}
 	return Object{"sha256": FileDigest(target), "integrity": integrity, "journal_mode": journal}
 }
+
+// snapshotNetwork captures database records for the network update and scans.
 func snapshotNetwork(h *Harness, stopped bool) Object {
 	value := SnapshotUpdate(filepath.Join(h.Data, "state.sqlite"), true, stopped)
 	value["adoptions"] = QueryObjects(h, "SELECT data FROM update_adoptions ORDER BY rowid")
@@ -109,6 +118,8 @@ func snapshotNetwork(h *Harness, stopped bool) Object {
 	value["scan_queue"] = vmScalar(h, "SELECT count(*) FROM scan_queue")
 	return value
 }
+
+// classifyUpdate classifies the recorded update outcome from durable state.
 func classifyUpdate(state, final Object) string {
 	if len(List(state, "attempts")) == 0 {
 		return "not_started"
@@ -128,6 +139,8 @@ func classifyUpdate(state, final Object) string {
 	}
 	return "update_state_unknown"
 }
+
+// updateScanEvidence verifies the scan linked to the selected update generation.
 func updateScanEvidence(h *Harness, state, job Object) Object {
 	h.Check("one_completed_schema3_scan", Str(job, "phase") == "FINISHED" && len(List(state, "scan_runtime")) == 1 && len(List(state, "scan_definitions")) == 1)
 	runtime, snapshot := Map(List(state, "scan_runtime")[0]), Map(List(state, "scan_definitions")[0])
@@ -197,6 +210,8 @@ func updateScanEvidence(h *Harness, state, job Object) Object {
 	h.Check("scan_shared_slot_released_and_gates_closed", !Exists(filepath.Join(filepath.Dir(pending), "active-vm.json")) && !Exists(pending) && Get(summary, "product_enabled") == false && Get(summary, "stage0_gate_passed") == false && Str(job, "verdict") == "HOLD" && Get(job, "release", "eligible") == false)
 	return Object{"request": requested, "snapshot": snapshot, "runtime": runtime, "report_sha256": reportSHA, "av": report["av"], "summary": summary, "cleanup_complete": complete, "stop_proof": proof, "native_deadline_seconds": 300, "live_global_process_inventory_performed": false}
 }
+
+// preserveUpdateState saves the update database and its runtime evidence.
 func preserveUpdateState(h *Harness, out string, stopped bool) {
 	h.Record["state_database_backup"] = BackupDatabase(filepath.Join(h.Data, "state.sqlite"), filepath.Join(out, "state.sqlite"), h.Process == nil)
 	if !stopped {
@@ -208,6 +223,7 @@ func preserveUpdateState(h *Harness, out string, stopped bool) {
 		if !Exists(base) {
 			continue
 		}
+		// Record files within the update evidence directory.
 		Must(filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -241,6 +257,8 @@ func preserveUpdateState(h *Harness, out string, stopped bool) {
 	}
 	WriteJSON(filepath.Join(out, "retained-files.json"), retained)
 }
+
+// runUpdateNetwork checks network updates using the supplied registration and state.
 func runUpdateNetwork(h *Harness) {
 	candidate, stateDirectory := h.Paths["registration-candidate"], h.Paths["state-directory"]
 	h.Check("unchanged_candidate_and_state_supplied", candidate != "" && stateDirectory != "")
@@ -275,14 +293,18 @@ func runUpdateNetwork(h *Harness) {
 	h.Record["broker_stop_grace_seconds"] = 85
 	h.Record["fixture_overlay"] = nil
 	h.Record["not_demonstrated"] = []string{"stopped AV research", "Stage 0 or Stage 3 acceptance", "OS reboot or power loss"}
+	// Stop the network update suite and preserve retained state.
 	defer func() {
 		failure := recover()
+		// Propagate the original verification failure after cleanup.
 		defer func() {
 			if failure != nil {
 				panic(failure)
 			}
 		}()
+		// Run broker cleanup independently of evidence preservation.
 		func() {
+			// Record a broker cleanup failure.
 			defer func() {
 				if failure := recover(); failure != nil {
 					h.Record["cleanup_failure"] = failureRecord(failure)

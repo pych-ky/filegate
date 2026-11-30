@@ -1,3 +1,4 @@
+// Verify retention of VM jobs and their runtime artifacts.
 package verification
 
 import (
@@ -7,7 +8,10 @@ import (
 	"time"
 )
 
+// init registers the VM retention suite.
 func init() { Register("retention", runVMRetention) }
+
+// vmChangeState updates the test database while its broker is stopped.
 func vmChangeState(h *Harness, change func(*sql.Tx)) {
 	h.Check("fixture_changes_only_while_service_stopped", h.Process == nil)
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(h.Data, "state.sqlite")+"?mode=rw")
@@ -19,6 +23,8 @@ func vmChangeState(h *Harness, change func(*sql.Tx)) {
 	change(transaction)
 	Must(transaction.Commit())
 }
+
+// vmResolved reads the recorded VM finalization time for a job.
 func vmResolved(h *Harness, job Object) int64 {
 	rows := h.Query("SELECT resolved_at FROM runtime_finalizations WHERE attempt_id=?", Str(job, "attempt_id"))
 	if len(rows) == 0 {
@@ -26,7 +32,10 @@ func vmResolved(h *Harness, job Object) int64 {
 	}
 	return Int(Object{"n": rows[0][0]}, "n")
 }
+
+// vmAgeFixture sets fixture timestamps for a retention case.
 func vmAgeFixture(h *Harness, jobID string, created, finished, resolved int, pin int) {
+	// Apply the fixture timestamps to the stored case.
 	vmChangeState(h, func(tx *sql.Tx) {
 		var body []byte
 		Must(tx.QueryRow("SELECT data FROM jobs WHERE id=?", jobID).Scan(&body))
@@ -60,14 +69,19 @@ func vmAgeFixture(h *Harness, jobID string, created, finished, resolved int, pin
 		}
 	})
 }
+
+// vmRetentionSnapshot captures job and file state for retention verification.
 func vmRetentionSnapshot(s *vmSuite, name string, job Object) Object {
 	value := s.database(job)
 	value["resolved_at"] = vmResolved(s.h, job)
 	WriteJSON(filepath.Join(s.h.Out, name+".json"), value)
 	return value
 }
+
+// vmRuntimeFiles hashes the files within a test runtime directory.
 func vmRuntimeFiles(h *Harness, directory, except string) map[string]string {
 	hashes := map[string]string{}
+	// Hash each runtime file visited.
 	Must(filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -87,12 +101,16 @@ func vmRuntimeFiles(h *Harness, directory, except string) map[string]string {
 	}))
 	return hashes
 }
+
+// vmRetentionCrash starts and observe the test broker in the retention recovery case.
 func vmRetentionCrash(h *Harness, window string) {
 	args := []string{h.Binary, "--data-dir", h.Data, "serve", "--input-root", "fixture=" + h.InputDirectory, "--input-root", "alias=" + h.InputDirectory, "--vm-runner", h.Runner, "--vm-workspace", h.Workspace, "--vm-proof", h.Proof}
 	result := Execute(h.Root, args, nil, 30*time.Second)
 	h.Logs = append(h.Logs, result.Stdout, result.Stderr)
 	h.Check("recovery_stopped_"+window, result.ExitCode == 91)
 }
+
+// runVMRetention verifies VM retention and cleanup across the selected cases.
 func runVMRetention(h *Harness) {
 	s := newVMSuite(h)
 	defer s.finish()
@@ -120,6 +138,7 @@ func runVMRetention(h *Harness) {
 	controls := vmRuntimeFiles(h, directory, report)
 	h.Stop(false)
 	h.Check("runtime_finalization_recorded", vmResolved(h, job) > 0)
+	// Remove the recorded finalization from the isolated fixture.
 	vmChangeState(h, func(tx *sql.Tx) {
 		_, err := tx.Exec("DELETE FROM runtime_finalizations WHERE attempt_id=?", Str(job, "attempt_id"))
 		Must(err)

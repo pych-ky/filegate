@@ -1,3 +1,4 @@
+// Projection of safe display names for local job views.
 package broker
 
 import (
@@ -10,6 +11,7 @@ import (
 	"unicode"
 )
 
+// projectDisplayName fills the job's display name according to the configured name-sharing policy.
 func (b *Broker) projectDisplayName(ctx context.Context, job *Job) error {
 	job.DisplayName = ""
 	if !b.config.ShareNames {
@@ -25,6 +27,7 @@ func (b *Broker) projectDisplayName(ctx context.Context, job *Job) error {
 		return storageError()
 	}
 	if metadata.DisplayName != "" {
+		// Strip control characters from the shared name.
 		job.DisplayName = strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
 				return -1

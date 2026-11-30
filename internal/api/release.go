@@ -1,3 +1,4 @@
+// HTTP routes for creating, checking and aborting releases and managing destinations.
 package api
 
 import (
@@ -5,6 +6,7 @@ import (
 	"strings"
 )
 
+// jobRelease creates a release for the job in the path using the request's idempotency key.
 func (h *handler) jobRelease(w http.ResponseWriter, r *http.Request, jobID string) {
 	if !method(w, r, http.MethodPost) {
 		return
@@ -26,6 +28,7 @@ func (h *handler) jobRelease(w http.ResponseWriter, r *http.Request, jobID strin
 	}
 }
 
+// releaseState returns the receipt for an existing release or requests its abort.
 func (h *handler) releaseState(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/releases/"), "/")
 	if parts[0] == "" || len(parts) > 2 {
@@ -55,6 +58,7 @@ func (h *handler) releaseState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// releaseDestinations lists, rebinds or disables registered release destinations.
 func (h *handler) releaseDestinations(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/release-destinations" {
 		if !method(w, r, http.MethodGet) {

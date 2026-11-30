@@ -1,3 +1,4 @@
+// Projection of the current definition update timing into job views.
 package broker
 
 import (

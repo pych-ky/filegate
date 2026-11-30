@@ -1,3 +1,4 @@
+// CLI entry for opening the local web UI.
 package main
 
 import (
@@ -7,8 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+
+	"filegate.local/filegate/internal/api"
 )
 
+// runUI requests a session URL and opens it in the supported browser.
 func runUI(client *http.Client, args []string) int {
 	if len(args) != 0 {
 		return failure("INVALID_ARGUMENT")
@@ -17,7 +21,7 @@ func runUI(client *http.Client, args []string) int {
 	var response struct {
 		URL string `json:"url"`
 	}
-	if err != nil || status != http.StatusOK || strictDecode(body, &response) != nil {
+	if err != nil || status != http.StatusOK || api.DecodeObject(body, &response) != nil {
 		return failure("UI_UNAVAILABLE")
 	}
 	target, err := url.Parse(response.URL)

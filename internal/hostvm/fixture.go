@@ -1,3 +1,4 @@
+// Lifecycle and recovery of monitored fixture runs.
 package hostvm
 
 import (
@@ -8,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -16,14 +16,19 @@ import (
 
 const fixtureProfile = "filegate-vm-fixture-v1"
 
-func fixtureAllowed(name string) bool {
-	for _, known := range strings.Fields("transfer watchdog-death av-observation av-limits av-hard av-io freshclam-adapter input-hash-mismatch workspace-root-copyup workspace-tmp workspace-var-tmp workspace-run workspace-avtmp workspace-extract workspace-mixed workspace-inodes workspace-boundary workspace-reuse workspace-monitor-failure workspace-monitor-stop workspace-sync-failure format-contract product-av-normalization av-remaining av-internal av-pe-import av-regex av-icons av-parser-routes av-codec-bounds av-lzma-wrappers av-decoder-wrappers av-deflate64-wrapper av-tar-scope av-text-parsers workspace-block-io") {
-		if known == name {
-			return true
-		}
+// fixtureAllowed recognizes retired AV suites only for recovery of existing runs.
+func fixtureAllowed(name string, recovering bool) bool {
+	switch name {
+	case "transfer", "watchdog-death", "av-observation", "av-limits", "av-hard", "av-io", "freshclam-adapter", "input-hash-mismatch", "workspace-root-copyup", "workspace-tmp", "workspace-var-tmp", "workspace-run", "workspace-avtmp", "workspace-extract", "workspace-mixed", "workspace-inodes", "workspace-boundary", "workspace-reuse", "workspace-monitor-failure", "workspace-monitor-stop", "workspace-sync-failure", "format-contract", "product-av-normalization", "av-remaining", "av-internal", "workspace-block-io":
+		return true
+	case "av-pe-import", "av-regex", "av-icons", "av-parser-routes", "av-codec-bounds", "av-lzma-wrappers", "av-decoder-wrappers", "av-deflate64-wrapper", "av-tar-scope", "av-text-parsers":
+		return recovering
+	default:
+		return false
 	}
-	return false
 }
+
+// fixtureFiles lists the files used by a fixture.
 func fixtureFiles(fixture string) []string {
 	files := []string{"prepared.json", "work.raw", "channel.sock", "exchange.json", "exchange.json.pending", "fixture-observation.json", "fixture-observation.json.pending", "fixture-observation.pending"}
 	if fixture == blockIOFixture {
@@ -31,6 +36,8 @@ func fixtureFiles(fixture string) []string {
 	}
 	return files
 }
+
+// fixtureRequest constructs the fixture request.
 func fixtureRequest(out, fixture string, recover bool) (Object, error) {
 	path := filepath.Join(out, "fixture-request.json")
 	if recover {
@@ -55,8 +62,10 @@ func fixtureRequest(out, fixture string, recover bool) (Object, error) {
 	_, e = WriteNew(path, req)
 	return req, e
 }
+
+// fixtureMain handles a fixture runner invocation.
 func (r *Runtime) fixtureMain(o scanOptions) (int, error) {
-	if !fixtureAllowed(o.fixture) || o.out == "" || o.proof == "" || o.request != "" || o.run != "" || !filepath.IsAbs(o.out) || filepath.Clean(o.out) != o.out {
+	if !fixtureAllowed(o.fixture, o.recover) || o.out == "" || o.proof == "" || o.request != "" || o.run != "" || !filepath.IsAbs(o.out) || filepath.Clean(o.out) != o.out {
 		return 2, Error("FIXTURE_ARGUMENTS_INVALID")
 	}
 	if !o.fixtureLocked {
@@ -114,6 +123,7 @@ func (r *Runtime) fixtureMain(o scanOptions) (int, error) {
 		signal.Notify(forward, syscall.SIGTERM, syscall.SIGINT)
 		done := make(chan struct{})
 		defer signal.Stop(forward)
+		// Forward termination and interrupt signals to the fixture subprocess.
 		go func() {
 			for {
 				select {
@@ -169,6 +179,8 @@ func (r *Runtime) fixtureMain(o scanOptions) (int, error) {
 	}
 	return r.executeFixture(ctx, o, req)
 }
+
+// cleanFixture validates and reclaims a completed fixture run.
 func (r *Runtime) cleanFixture(out string, req Object) (Object, string, error) {
 	var native Object
 	var e error
@@ -225,8 +237,11 @@ func (r *Runtime) cleanFixture(out string, req Object) (Object, string, error) {
 	proof, _, e := Read(filepath.Join(out, "stop-proof.json"), ControlLimit)
 	return evidence, Str(proof, "kind"), e
 }
+
+// executeFixture prepares and executes a monitored fixture.
 func (r *Runtime) executeFixture(ctx context.Context, o scanOptions, req Object) (code int, returned error) {
 	summary := Object{"schema": 1, "kind": "monitored_qemu_fixture", "fixture": o.fixture, "passed": false, "raw_reclaimed": false, "vm_slot_finalized": false, "reservation_charge_bytes": RawBytes, "product_enabled": false, "stage0_gate_passed": false}
+	// Record a fixture failure before returning.
 	defer func() {
 		if returned != nil {
 			summary["failure"] = returned.Error()
@@ -270,6 +285,7 @@ func (r *Runtime) executeFixture(ctx context.Context, o scanOptions, req Object)
 		return 1, e
 	}
 	launched := false
+	// Recover an interrupted preparation.
 	defer func() {
 		if !launched && !missing(filepath.Join(o.out, "preparation-owner.json")) {
 			evidence, e := r.Cleanup(o.out, req, nil, ScanProfile, fixtureFiles(o.fixture))
@@ -337,6 +353,7 @@ func (r *Runtime) executeFixture(ctx context.Context, o scanOptions, req Object)
 		return 1, e
 	}
 	summary["native_evidence"] = Object{"path": "watchdog/results.json", "sha256": nativeSHA}
+	// Record stop evidence before returning.
 	defer func() {
 		if e := r.SyncStopProof(o.out, run, native); e != nil {
 			returned = e

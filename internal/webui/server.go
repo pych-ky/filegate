@@ -1,3 +1,4 @@
+// Package webui serves the authenticated FileGate interface on loopback.
 package webui
 
 import (
@@ -44,6 +45,7 @@ type Server struct {
 	end            time.Time
 }
 
+// Start binds the local interface and starts serving requests on an ephemeral port.
 func Start(backend http.Handler, deleteOriginal func(context.Context, string) (broker.Job, error)) (*Server, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -58,10 +60,12 @@ func Start(backend http.Handler, deleteOriginal func(context.Context, string) (b
 		MaxReceiveBufferPerConnection: 64 << 10, MaxReceiveBufferPerStream: 4 << 10}, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 125 * time.Second,
 		WriteTimeout: 130 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0)}
+	// Serve requests independently of the broker's service socket.
 	go func() { _ = s.server.Serve(listener) }()
 	return s, nil
 }
 
+// Close gracefully shuts down the local interface before forcing outstanding connections closed.
 func (s *Server) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -71,6 +75,7 @@ func (s *Server) Close() error {
 	return nil
 }
 
+// token creates a random value for a bootstrap URL or an authenticated session.
 func token() (string, error) {
 	var value [32]byte
 	if _, err := rand.Read(value[:]); err != nil {
@@ -81,6 +86,7 @@ func token() (string, error) {
 
 // LocalHandler issues bootstrap URLs only through the owner-only service socket.
 func (s *Server) LocalHandler() http.Handler {
+	// Intercept the bootstrap request before forwarding other socket traffic.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/ui/bootstrap" {
 			s.backend.ServeHTTP(w, r)
@@ -108,6 +114,7 @@ func (s *Server) LocalHandler() http.Handler {
 	})
 }
 
+// ServeHTTP validates browser requests, serves the embedded interface and dispatches allowed operations.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -123,6 +130,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "HTTP_STREAM_CONTROL_UNAVAILABLE")
 			return
 		}
+		// Stop Go from reading more of an unfinished upload after the response.
 		defer func() { _ = controller.SetReadDeadline(time.Now()) }()
 	}
 	if r.Host != s.host || r.URL.RawPath != "" || !validQuery(r) {
@@ -229,6 +237,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.backend.ServeHTTP(w, forward)
 }
 
+// validQuery permits query parameters only on the paginated list routes.
 func validQuery(r *http.Request) bool {
 	if r.URL.RawQuery == "" {
 		return true
@@ -265,6 +274,7 @@ func validQuery(r *http.Request) bool {
 	return true
 }
 
+// authenticate exchanges an unexpired bootstrap token for a browser session.
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Content-Type") != "application/json" {
 		writeError(w, http.StatusBadRequest, "INVALID_UI_AUTH")
@@ -300,6 +310,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"session": session})
 }
 
+// authorized checks the bearer token and expiry against the current browser session.
 func (s *Server) authorized(r *http.Request) bool {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
@@ -311,12 +322,14 @@ func (s *Server) authorized(r *http.Request) bool {
 	return s.session != "" && time.Now().Before(s.end) && subtle.ConstantTimeCompare([]byte(value), []byte(s.session)) == 1
 }
 
+// writeJSON writes a JSON response with the given HTTP status.
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// writeError sends the browser interface's versioned error response.
 func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]any{"schema_version": "4", "error": map[string]string{"code": code}})
 }

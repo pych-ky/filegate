@@ -1,3 +1,4 @@
+// Strict parsing and private reads of scan reports.
 package broker
 
 import (
@@ -92,11 +93,13 @@ type scanReport struct {
 var objectPattern = regexp.MustCompile(`^object_[0-9]{6}$`)
 var storedPattern = regexp.MustCompile(`^object_[0-9]{6}\.data$`)
 
+// validDigest checks for a canonical SHA-256 string.
 func validDigest(value string) bool {
 	decoded, err := hex.DecodeString(value)
 	return err == nil && len(decoded) == 32 && hex.EncodeToString(decoded) == value
 }
 
+// decodeReport reads and validates the report associated with a scan attempt.
 func decodeReport(path string, j Job, expected *av.Binding) (scanReport, string, error) {
 	var report scanReport
 	body, err := readPrivate(path, reportLimit)
@@ -209,6 +212,7 @@ func decodeReport(path string, j Job, expected *av.Binding) (scanReport, string,
 	return report, hex.EncodeToString(digest[:]), nil
 }
 
+// readPrivate reads a bounded private file and checks that its identity is stable.
 func readPrivate(path string, limit int64) ([]byte, error) {
 	f, err := openPrivate(path, os.O_RDONLY, 0)
 	if err != nil {
@@ -227,6 +231,7 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 	return body, nil
 }
 
+// requiredFields checks a JSON object for the expected report fields.
 func requiredFields(body []byte, names ...string) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil || len(fields) != len(names) {
@@ -241,16 +246,19 @@ func requiredFields(body []byte, names ...string) (map[string]json.RawMessage, e
 	return fields, nil
 }
 
+// strictJSON decodes one JSON value without allowing duplicate keys or trailing data.
 func strictJSON(body []byte, value any) error {
 	return strictJSONKeys(body, value, 128)
 }
 
+// strictJSONKeys walks the JSON input to detect duplicate object keys.
 func strictJSONKeys(body []byte, value any, keyLimit int) error {
 	if !utf8.Valid(body) {
 		return errors.New("invalid JSON")
 	}
 	probe := json.NewDecoder(bytes.NewReader(body))
 	var walk func(int) error
+	// Walk the next JSON value and detect duplicate object keys and excessive nesting.
 	walk = func(depth int) error {
 		if depth > 16 {
 			return errors.New("JSON depth")

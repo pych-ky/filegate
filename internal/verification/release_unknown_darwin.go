@@ -1,5 +1,6 @@
 //go:build darwin
 
+// Read and move test release artifacts on macOS.
 package verification
 
 import (

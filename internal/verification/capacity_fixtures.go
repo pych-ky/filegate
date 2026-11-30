@@ -93,7 +93,7 @@ func writeCapacityZIP(path, seed string, members []int64) error {
 	}
 	archive := zip.NewWriter(bufio.NewWriterSize(f, 1<<20))
 	for i, size := range members {
-		// No modification time keeps the writer from adding the extended-timestamp extra field the ZIP profile rejects.
+		// No modification time keeps the writer from adding the extended-timestamp extra field.
 		header := &zip.FileHeader{Name: fmt.Sprintf("member-%02d.txt", i), Method: zip.Deflate}
 		header.Flags |= 0x800
 		member, e := archive.CreateHeader(header)

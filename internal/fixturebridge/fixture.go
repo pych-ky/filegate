@@ -1,3 +1,4 @@
+// Monitored exchange for named VM fixtures.
 package fixturebridge
 
 import (
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// RunFixture runs the requested fixture and relays its observations.
 func RunFixture(directory, fixture string, hold bool, input io.Reader, output io.Writer) (returned error) {
 	if hold && fixture != "transfer" {
 		return invalid
@@ -59,6 +61,7 @@ func RunFixture(directory, fixture string, hold bool, input io.Reader, output io
 	reader := bufio.NewReader(connection)
 	received, relayed := 0, 0
 	var records []object
+	// Encode and relay a fixture message.
 	relay := func(value object) error {
 		body, err := encoded(value)
 		relayed += len(body)
@@ -68,6 +71,7 @@ func RunFixture(directory, fixture string, hold bool, input io.Reader, output io
 		_, err = output.Write(body)
 		return err
 	}
+	// Read the next checked response before the deadline.
 	receive := func() (object, error) {
 		if connection.SetReadDeadline(time.Now().Add(60*time.Second)) != nil {
 			return nil, invalid
@@ -84,6 +88,7 @@ func RunFixture(directory, fixture string, hold bool, input io.Reader, output io
 		return record, err
 	}
 	var final object
+	// Record and relay the exchange outcome when the fixture runs without a hold.
 	defer func() {
 		if hold {
 			return

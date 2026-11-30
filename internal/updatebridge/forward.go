@@ -1,3 +1,4 @@
+// Host network forwarding for a supervised update.
 package updatebridge
 
 import (
@@ -7,12 +8,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// networkLock locks access to the update network resource.
 func networkLock(request, expected string) (*os.File, string, object, error) {
 	value, body, err := readControl(request, 16384)
 	r, ok := value.(object)
@@ -37,6 +38,7 @@ func networkLock(request, expected string) (*os.File, string, object, error) {
 	return f, out, r, nil
 }
 
+// publicIPv4 checks whether the address is eligible for IPv4 forwarding.
 func publicIPv4(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip.To4())
 	if !ok || !a.IsGlobalUnicast() {
@@ -60,6 +62,7 @@ func Forward(request, expected string) error {
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
 		return err
 	}
+	// Treat the network as closed unless the closure record is confirmed absent.
 	closed := func() bool { return !absent(filepath.Join(out, "network-closed.json")) }
 	if closed() {
 		return errInvalid
@@ -70,21 +73,18 @@ func Forward(request, expected string) error {
 	if err != nil {
 		return err
 	}
-	unique := map[string]bool{}
+	var address string
 	for _, ip := range addresses {
 		if publicIPv4(ip) {
-			unique[ip.String()] = true
+			if candidate := ip.String(); address == "" || candidate < address {
+				address = candidate
+			}
 		}
 	}
-	ordered := []string{}
-	for ip := range unique {
-		ordered = append(ordered, ip)
-	}
-	sort.Strings(ordered)
-	if len(ordered) == 0 || closed() {
+	if address == "" || closed() {
 		return errInvalid
 	}
-	connection, err := net.DialTimeout("tcp4", net.JoinHostPort(ordered[0], "443"), 10*time.Second)
+	connection, err := net.DialTimeout("tcp4", net.JoinHostPort(address, "443"), 10*time.Second)
 	if err != nil {
 		return err
 	}
@@ -103,10 +103,12 @@ func Forward(request, expected string) error {
 	return relayNetwork(fd, closed)
 }
 
+// relayNetwork relays traffic until the connection is closed.
 func relayNetwork(fd int, closed func() bool) error {
 	toRemote, toGuest := []byte{}, []byte{}
 	guestOpen, remoteOpen, shut := true, true, false
 	until := time.Now().Add(600 * time.Second)
+	// Read available bytes into the forwarding buffer.
 	read := func(descriptor int, buffer *[]byte, open *bool) error {
 		chunk := make([]byte, 65536-len(*buffer))
 		n, err := unix.Read(descriptor, chunk)
@@ -123,6 +125,7 @@ func relayNetwork(fd int, closed func() bool) error {
 		}
 		return nil
 	}
+	// Write buffered bytes to the receiving descriptor.
 	write := func(descriptor int, buffer *[]byte) error {
 		n, err := unix.Write(descriptor, *buffer)
 		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {

@@ -1,3 +1,4 @@
+// Monitoring and recording native proof events.
 package nativeproof
 
 import (
@@ -20,6 +21,7 @@ type eventStream struct {
 	events  []object
 }
 
+// receive reads the next group of events before the deadline.
 func (s *eventStream) receive(timeout time.Duration) (bool, error) {
 	if err := s.client.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return false, err
@@ -57,6 +59,7 @@ func (s *eventStream) receive(timeout time.Duration) (bool, error) {
 	return true, nil
 }
 
+// deathEvents collects the events recorded during the termination fixture.
 func (s *eventStream) deathEvents(control string) ([]object, error) {
 	for {
 		count := len(s.events)
@@ -83,6 +86,7 @@ func (s *eventStream) deathEvents(control string) ([]object, error) {
 	return disk, nil
 }
 
+// milestoneProof compares recorded and observed milestones.
 func milestoneProof(disk, socket []object, config object) (object, []object, error) {
 	names := []string{"WATCHDOG_STARTED", "GUARDIAN_READY", "MONITOR_READY", "TRANSFER_ALLOWED"}
 	channels := [2]map[string]object{}
@@ -124,6 +128,7 @@ func milestoneProof(disk, socket []object, config object) (object, []object, err
 	return watchdog, children, nil
 }
 
+// signalIdentity signals the checked process in the expected group.
 func signalIdentity(identity object, group int64) error {
 	back := hostvm.IdentityReadback(identity)
 	actual := hostvm.Map(back, "actual")
@@ -133,6 +138,7 @@ func signalIdentity(identity object, group int64) error {
 	return syscall.Kill(int(hostvm.Int(identity, "pid")), syscall.SIGKILL)
 }
 
+// killWatchdog observes the watchdog termination fixture.
 func killWatchdog(ctx context.Context, stream *eventStream, control string, config, report object) error {
 	disk, err := stream.deathEvents(control)
 	if err != nil || ctx.Err() != nil {
@@ -209,6 +215,7 @@ func killWatchdog(ctx context.Context, stream *eventStream, control string, conf
 	return nil
 }
 
+// monitor monitors the native control channel and records observations.
 func monitor(ctx context.Context, r *hostvm.Runtime, config, report object, control, out string) error {
 	target := hostvm.Str(report, "target")
 	absent, err := hostvm.ServiceAbsent(target)
@@ -247,6 +254,7 @@ func monitor(ctx context.Context, r *hostvm.Runtime, config, report object, cont
 	}
 	defer client.Close()
 	stream := &eventStream{client: client}
+	// Attach the observed broker events to the report.
 	defer func() { report["broker_events"] = objects(stream.events) }()
 	nextHeartbeat := time.Time{}
 	for time.Now().Before(until.Add(310*time.Second)) && ctx.Err() == nil {

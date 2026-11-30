@@ -1,3 +1,4 @@
+// Setup, completion and recovery of a native proof run.
 package nativeproof
 
 import (
@@ -16,8 +17,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// uidString formats the current user's numeric ID.
 func uidString() string { return strconv.Itoa(os.Getuid()) }
 
+// qualify collects qualification evidence for the requested build.
 func qualify(ctx context.Context, r *hostvm.Runtime, build object, buildDirectory, out, fault string) (report object, returned error) {
 	pins, err := sourcePins(r.Root)
 	if err != nil {
@@ -73,6 +76,7 @@ func qualify(ctx context.Context, r *hostvm.Runtime, build object, buildDirector
 		report["resource_expectation"] = resourceExpectations[fault]
 		report["child_signal_scope"] = "broker sends no signal before the native decision; native guardian performs identity-checked target cleanup"
 	}
+	// Record the failed proof outcome on return.
 	defer func() {
 		if returned != nil {
 			report["error"] = returned.Error()
@@ -163,8 +167,10 @@ func qualify(ctx context.Context, r *hostvm.Runtime, build object, buildDirector
 	return report, monitor(ctx, r, config, report, control, out)
 }
 
+// knownIdentities collects and checks identities seen in the event stream.
 func knownIdentities(events []object) ([]object, error) {
 	known := map[int64]object{}
+	// Collect each observed process identity.
 	add := func(id object) error {
 		pid := hostvm.Int(id, "pid")
 		if old := known[pid]; old != nil && !hostvm.Equal(old, id) {
@@ -209,6 +215,7 @@ func knownIdentities(events []object) ([]object, error) {
 	for _, id := range known {
 		result = append(result, id)
 	}
+	// Order the supervisor and child identities for reporting.
 	sort.Slice(result, func(i, j int) bool {
 		left := hostvm.Str(result[i], "role") == "guardian" || hostvm.Str(result[i], "role") == "watchdog"
 		right := hostvm.Str(result[j], "role") == "guardian" || hostvm.Str(result[j], "role") == "watchdog"
@@ -223,6 +230,7 @@ func knownIdentities(events []object) ([]object, error) {
 	return result, nil
 }
 
+// cleanup reclaims resources described by the verified proof records.
 func cleanup(r *hostvm.Runtime, out string, intent, report object) error {
 	control, run, target := hostvm.Str(intent, "control_directory"), hostvm.Str(intent, "run_directory"), hostvm.Str(intent, "target")
 	if !regexp.MustCompile(`^/private/tmp/fgw-[0-9a-f]{32}$`).MatchString(control) || !regexp.MustCompile(`^/private/tmp/fg-fixture-[0-9a-f]{32}$`).MatchString(run) || target != fmt.Sprintf("gui/%d/com.filegate.stage0.integrated.%s", os.Getuid(), filepath.Base(control)) {
@@ -354,6 +362,7 @@ func cleanup(r *hostvm.Runtime, out string, intent, report object) error {
 	return nil
 }
 
+// reclaimDirectory removes only the verified directory and its permitted contents.
 func reclaimDirectory(path string, identity object, allowed map[string]uint32) error {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return nil
@@ -400,6 +409,7 @@ func reclaimDirectory(path string, identity object, allowed map[string]uint32) e
 	return hostvm.SyncDirectory(filepath.Dir(path))
 }
 
+// recoverProof recovers an interrupted proof using the saved intent.
 func recoverProof(r *hostvm.Runtime, out string) error {
 	intent, _, err := hostvm.Read(filepath.Join(out, "native-intent.json"), hostvm.ControlLimit)
 	if err != nil {
@@ -453,6 +463,7 @@ func recoverProof(r *hostvm.Runtime, out string) error {
 	return err
 }
 
+// fixedConfig checks the configuration against the fixed proof setup.
 func fixedConfig(r *hostvm.Runtime, config object) bool {
 	return hostvm.Fields(config, "schema", "mode", "owner_kind", "require_launchagent", "run_directory", "control_directory", "continuous_start_ns", "continuous_deadline_ns", "vm_argv", "helper_argv") &&
 		hostvm.Int(config, "schema") == 1 && hostvm.Str(config, "mode") == "fixture" && hostvm.Str(config, "owner_kind") == "scan" && config["require_launchagent"] == true &&

@@ -1,3 +1,4 @@
+// Verify ordinary update registration and completion.
 package verification
 
 import (
@@ -9,7 +10,10 @@ import (
 	"time"
 )
 
+// init registers the ordinary update suite.
 func init() { Register("update-normal", runUpdateNormal) }
+
+// normalHarness creates an isolated harness for an ordinary update case.
 func normalHarness(parent *Harness, directory string, manifest Object) *Harness {
 	h := &Harness{Options: parent.Options, Data: filepath.Join(directory, "data"), InputDirectory: filepath.Join(directory, "inputs"), Socket: filepath.Join(directory, "data/filegate.sock"), Record: Object{}, StartTimeout: 30 * time.Second, StopTimeout: 85 * time.Second}
 	Must(os.Mkdir(h.Data, 0700))
@@ -17,11 +21,15 @@ func normalHarness(parent *Harness, directory string, manifest Object) *Harness 
 	WriteJSON(filepath.Join(h.Data, "update-runtime.json"), manifest)
 	return h
 }
+
+// normalStart starts the test broker with the supplied update and scan configuration.
 func normalStart(h *Harness, manifest Object) Object {
 	workspace, proof := h.Paths["scan-workspace"], h.Paths["scan-proof"]
 	h.Check("scan_workspace_proof_supplied", workspace != "" && proof != "")
 	return h.Start("--vm-runner", filepath.Join(workspace, ".build/filegate-vm"), "--vm-workspace", workspace, "--vm-proof", proof, "--update-library-sha256", Str(manifest, "library_sha256"))
 }
+
+// UpdateCleanupEvidence reads the recorded runtime cleanup evidence.
 func UpdateCleanupEvidence(h *Harness, runtime string) Object {
 	out := filepath.Join(runtime, "output")
 	requested := ReadJSON(filepath.Join(runtime, "request.json"))
@@ -62,6 +70,8 @@ func UpdateCleanupEvidence(h *Harness, runtime string) Object {
 	}
 	return Object{"completion": receipt, "cleanup_complete": complete, "cleanup_intent": intent, "stop_proof": proof, "native_reached": len(native) > 0, "qemu_started": native["qemu_started"], "live_global_process_inventory_performed": false}
 }
+
+// guardedManifest validates the candidate manifest and its verification inputs.
 func guardedManifest(h *Harness, candidate string) Object {
 	manifest := ReadJSON(candidate)
 	workspace := Str(manifest, "workspace")
@@ -138,6 +148,8 @@ func fixturePreflight(value object,failure error){
 	WriteJSON(filepath.Join(h.Out, "overlay.json"), Object{"original_candidate_sha256": FileDigest(candidate), "original_helper": originalHelper, "original_helper_sha256": FileDigest(originalHelper), "guarded_helper_sha256": FileDigest(helper), "forward_disabled_before_DNS": true, "stop_point": "before normal restore is sent to adapter", "report_or_origin_substituted": false, "go_overlay_sha256": FileDigest(overlay), "images_copied_without_changing_baseline_inode": true})
 	return manifest
 }
+
+// copyArtifact copies a verification artifact to the destination.
 func copyArtifact(source, target string) {
 	input, err := os.Open(source)
 	Must(err)
@@ -152,6 +164,8 @@ func copyArtifact(source, target string) {
 	Must(output.Sync())
 	Must(output.Close())
 }
+
+// runUpdateNormal runs the selected ordinary update case.
 func runUpdateNormal(h *Harness) {
 	name := selectedCase(h, "")
 	known := map[string]bool{"registration": true, "image-registration": true, "pin-change": true, "preparation-cancel": true, "broker-death": true, "ready-cancel": true}
@@ -173,18 +187,22 @@ func runUpdateNormal(h *Harness) {
 	h.Record["retain_state"] = true
 	h.Record["not_demonstrated"] = []string{"official network acquisition", "successful Final or definition adoption", "600 seconds elapsed", "OS reboot or sleep"}
 	observations := Object{}
+	// Save observations and check the baseline digests.
 	defer func() {
 		WriteJSON(filepath.Join(h.Out, "observations.json"), observations)
 		for path, want := range baseline {
 			h.Check("baseline_unchanged_"+filepath.Base(path), FileDigest(path) == want)
 		}
 	}()
+	// Create isolated state for an update case.
 	newState := func(label string, m Object) *Harness {
 		directory := filepath.Join(h.Temporary, label)
 		Must(os.Mkdir(directory, 0700))
 		return normalHarness(h, directory, m)
 	}
+	// Stop the case broker and collect its observations.
 	collect := func(sub *Harness) {
+		// Record a case cleanup failure.
 		defer func() {
 			if failure := recover(); failure != nil {
 				h.Record["cleanup_failure"] = failureRecord(failure)
@@ -239,6 +257,7 @@ func runUpdateNormal(h *Harness) {
 	if name == "pin-change" {
 		helper := Str(manifest, "helper")
 		originalBody := Read(helper)
+		// Restore the isolated helper after the fixture case.
 		defer func() {
 			Must(os.Chmod(helper, 0700))
 			Write(helper, originalBody)
@@ -304,6 +323,7 @@ func runUpdateNormal(h *Harness) {
 	_, waiting := sub.Request("GET", "/v1/jobs/"+Str(receipt, "job_id"), nil, nil, nil)
 	observations["waiting_job"] = waiting
 	sub.Check("waiting_phase_contract", Str(waiting, "phase") == "QUEUED_FOR_SCAN" && Str(waiting, "wait_reason") == "DEFINITION_UPDATE" && Str(waiting, "update_id") == Str(List(pending, "attempts")[0], "update_id"))
+	// Verify the job projection in the observed update control state.
 	projectedJob := func(label, controlState string) Object {
 		controls := QueryObjects(sub, "SELECT data FROM update_control")
 		sub.Check(label+"_control_exists", len(controls) == 1)
@@ -358,6 +378,7 @@ func runUpdateNormal(h *Harness) {
 		_, job = sub.Request("GET", "/v1/jobs/"+Str(receipt, "job_id"), nil, nil, nil)
 	}
 	observations["after"], observations["job"] = after, job
+	// Collect the update IDs from observed attempts.
 	ids := func(state Object) []string {
 		values := []string{}
 		for _, a := range List(state, "attempts") {
@@ -384,6 +405,7 @@ func runUpdateNormal(h *Harness) {
 	}
 	sub.Check("job_hold_original_preserved", Str(job, "phase") == phase && Contains(Get(job, "reason_codes"), reason) && Str(job, "verdict") == "HOLD" && Get(job, "release", "eligible") == false && Equal(job["input_receipt"], receipt["input_receipt"]) && bytes.Equal(Read(filepath.Join(sub.Data, "objects", Str(receipt, "input_receipt", "object_id"))), InputA))
 	if cancelled != nil {
+		// Project the update fields used for state comparison.
 		withoutTiming := func(value Object) Object {
 			result := Object{}
 			for key, field := range value {

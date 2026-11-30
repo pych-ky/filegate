@@ -1,11 +1,14 @@
+// Derivation and verification of a host build from a pinned scan baseline.
 package buildtools
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,15 +39,9 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	}
 	// build-inspector extends build-guest; its replacements go through the same image installation and comparison.
 	options.GuestFixtures = options.GuestFixtures || options.Inspector
-	repository, err := Repository(options.Repository)
+	repository, verification, err := buildPaths(options)
 	if err != nil {
 		return nil, err
-	}
-	verification := options.Verification
-	if verification == "" {
-		if verification, err = DefaultVerification(); err != nil {
-			return nil, err
-		}
 	}
 	baseline, err := canonical(options.Baseline)
 	if err != nil {
@@ -83,26 +80,22 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	}
 
 	pinned := map[string]string{}
-	pinGroup := func(group, base string, rows map[string]any) (int, error) {
-		for name, value := range rows {
-			expected, ok := value.(string)
-			path := filepath.Join(base, filepath.FromSlash(name))
-			if !ok || !validSHA(expected) || !within(path, baseline) {
-				return 0, fmt.Errorf("invalid baseline %s pin: %s", group, name)
-			}
-			pinned[path] = expected
-		}
-		return len(rows), nil
-	}
 	verified := map[string]any{}
+	// Verify the shape of each baseline pin and add its absolute path.
 	for _, group := range []struct{ name, base string }{{"product_sources_sha256", baseline}, {"sources_sha256", filepath.Join(baseline, "experiments/vm")}, {"external_sources_sha256", filepath.Join(baseline, "experiments")}, {"artifacts", filepath.Join(baseline, "experiments/vm")}} {
 		rows, err := nested(old, group.name)
 		if err != nil {
 			return nil, err
 		}
-		if verified[group.name], err = pinGroup(group.name, group.base, rows); err != nil {
-			return nil, err
+		for name, value := range rows {
+			expected, ok := value.(string)
+			path := filepath.Join(group.base, filepath.FromSlash(name))
+			if !ok || !validSHA(expected) || !within(path, baseline) {
+				return nil, fmt.Errorf("invalid baseline %s pin: %s", group.name, name)
+			}
+			pinned[path] = expected
 		}
+		verified[group.name] = len(rows)
 	}
 	for _, name := range []string{"host_runner", "host_update_runner"} {
 		runner, err := nested(old, name)
@@ -129,7 +122,7 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 		return nil, err
 	}
 	artifacts, _ := nested(old, "artifacts")
-	expectedArtifacts := append(append([]string{}, hostCopiedArtifacts...), hostRebuiltArtifacts...)
+	expectedArtifacts := slices.Concat(hostCopiedArtifacts, hostRebuiltArtifacts)
 	if len(artifacts) != len(expectedArtifacts) {
 		return nil, errors.New("baseline artifact set differs from the derivable set")
 	}
@@ -145,15 +138,15 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	if err != nil {
 		return nil, err
 	}
-	installedSources := map[string]string{"/contracts/fixtures.tar.gz": artifactPin(artifacts, ".build/contracts-fixtures.tar.gz")}
+	installedSources := map[string]string{"/contracts/fixtures.tar.gz": str(artifacts, ".build/contracts-fixtures.tar.gz")}
 	for _, name := range []string{"filegate-worker", "filegate-av-fixture", "filegate-fixtures", "filegate-freshclam", "image-fixture", "vm-guest"} {
-		installedSources["/"+name] = artifactPin(artifacts, ".build/"+name)
+		installedSources["/"+name] = str(artifacts, ".build/"+name)
 	}
 	for _, name := range []string{"corpus-v1.json", "image-v1.json", "ooxml-v1.json", "txt-v1.json", "zip32-v1.json"} {
-		installedSources["/contracts/"+name] = artifactPin(oldSources, "experiments/contracts/"+name)
+		installedSources["/contracts/"+name] = str(oldSources, "experiments/contracts/"+name)
 	}
 	for _, name := range []string{"remaining_candidate/boundary_observer.c", "xml_dict_probe.c", "xml_error_observer.c"} {
-		installedSources["/av/"+name] = artifactPin(oldSources, "experiments/av/"+name)
+		installedSources["/av/"+name] = str(oldSources, "experiments/av/"+name)
 	}
 	fixtureHashes := map[string]bool{}
 	for _, value := range fixtureFiles {
@@ -212,7 +205,7 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	vm := filepath.Join(repository, "experiments/vm")
 	build := filepath.Join(vm, ".build")
 	hostBuild := filepath.Join(repository, ".build")
-	for _, name := range append(append(append([]string{}, hostCopiedArtifacts...), hostRebuiltArtifacts...), "evidence/build.json") {
+	for _, name := range append(expectedArtifacts, "evidence/build.json") {
 		if _, err = os.Lstat(filepath.Join(vm, name)); !errors.Is(err, os.ErrNotExist) {
 			return nil, errors.New("new output workspace required; existing images are immutable")
 		}
@@ -224,12 +217,20 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	}
 	copiedInputs := []string{}
 	for name := range oldSources {
+		if name == retiredAdapterBindings || name == retiredDriverFailureModes {
+			continue
+		}
 		path := filepath.Join(repository, filepath.FromSlash(name))
 		if _, err = os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			if !strings.HasPrefix(name, "experiments/av/evidence/") {
+			switch {
+			case name == observationSpecification:
+				_, err = restoreObservation(repository, baseline, name, str(oldSources, name))
+			case strings.HasPrefix(name, "experiments/av/evidence/"):
+				err = copyNew(filepath.Join(baseline, filepath.FromSlash(name)), path, 0600)
+			default:
 				return nil, fmt.Errorf("baseline source missing from the new workspace: %s", name)
 			}
-			if err = copyNew(filepath.Join(baseline, filepath.FromSlash(name)), path, 0600); err != nil {
+			if err != nil {
 				return nil, err
 			}
 			copiedInputs = append(copiedInputs, name)
@@ -258,6 +259,7 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 			changed = append(changed, map[string]any{"path": name, "baseline_sha256": value, "sha256": nil})
 		}
 	}
+	// Order changed source entries by path for the receipt.
 	sort.Slice(changed, func(i, j int) bool { return changed[i]["path"].(string) < changed[j]["path"].(string) })
 
 	guestInputs := map[string]bool{}
@@ -270,24 +272,12 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	}
 	targetInputs := map[string]map[string]bool{}
 	for _, target := range hostGuestTargets {
-		targetInputs[target.name] = map[string]bool{}
-		listed, _, err := command(ctx, filepath.Join(repository, target.module), goEnvironment("linux"), "go", "list", "-deps", "-f", "{{.Dir}}{{range .GoFiles}}|{{.}}{{end}}{{range .CgoFiles}}|{{.}}{{end}}{{range .SFiles}}|{{.}}{{end}}{{range .HFiles}}|{{.}}{{end}}{{range .CFiles}}|{{.}}{{end}}{{range .EmbedFiles}}|{{.}}{{end}}{{with .Module}}{{if .GoMod}}|{{.GoMod}}{{end}}{{end}}", target.pkg)
+		inputs, err := goSourceInputs(ctx, repository, "linux", target.module, target.pkg)
 		if err != nil {
 			return nil, err
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(listed)), "\n") {
-			fields := strings.Split(line, "|")
-			for _, file := range fields[1:] {
-				path := file
-				if !filepath.IsAbs(path) {
-					path = filepath.Join(fields[0], file)
-				}
-				if name, err := filepath.Rel(repository, path); err == nil && within(path, repository) {
-					guestInputs[filepath.ToSlash(name)] = true
-					targetInputs[target.name][filepath.ToSlash(name)] = true
-				}
-			}
-		}
+		targetInputs[target.name] = inputs
+		maps.Copy(guestInputs, inputs)
 	}
 	// build-guest accepts only changed sources that no guest binary other than a replaceable one reads.
 	guestChanged, inspectorChanged := []string{}, []string{}
@@ -341,6 +331,7 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 		return nil, err
 	}
 	defer os.RemoveAll(staging)
+	// Build one target and collect its binary receipt.
 	buildRecord := func(name, target, directory, pkg, output string) (map[string]any, error) {
 		argv := []string{"go", "build", "-trimpath", "-buildvcs=false", "-o", output, pkg}
 		if _, _, err := command(ctx, directory, goEnvironment(target), argv...); err != nil {
@@ -539,17 +530,7 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 	for _, name := range expectedArtifacts {
 		newArtifacts[name] = mustSHA(filepath.Join(vm, filepath.FromSlash(name)))
 	}
-	vmSources := map[string]string{}
-	externalSources := map[string]string{}
-	for path, hash := range sources {
-		if within(path, vm) {
-			name, _ := filepath.Rel(vm, path)
-			vmSources[filepath.ToSlash(name)] = hash
-		} else {
-			name, _ := filepath.Rel(filepath.Join(repository, "experiments"), path)
-			externalSources[filepath.ToSlash(name)] = hash
-		}
-	}
+	vmSources, externalSources := scanSourcePins(sources, vm, filepath.Join(repository, "experiments"))
 	corpus, _ := nested(old, "contract_fixture_corpus")
 	corpus = cloneJSON(corpus)
 	corpus["manifest_path"] = filepath.Join(repository, "experiments/contracts/corpus-v1.json")
@@ -619,33 +600,9 @@ func BuildHost(ctx context.Context, options BuildOptions) (map[string]any, error
 			row["sha256"] = installedExpected[path]
 		}
 	}
-	if err = os.MkdirAll(filepath.Join(vm, "evidence"), 0700); err != nil {
-		return nil, err
-	}
-	receipt := filepath.Join(vm, "evidence/build.json")
-	if err = saveNewJSON(receipt, output); err != nil {
-		return nil, err
-	}
-	if err = syncDirectory(build); err != nil {
+	receipt, err := saveScanReceipt(vm, build, output)
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"built": true, "runtime_executed": false, "evidence": receipt, "baseline_receipt_sha256": receiptSHA, "changed_sources": len(changed), "guest_binaries_reproduced": len(guestComparison), "host_runner": output["host_runner"], "host_update_runner": output["host_update_runner"]}, nil
-}
-
-// fixedGoEnvironment returns the build variables goEnvironment fixes for target, for build records.
-func fixedGoEnvironment(target string) map[string]string {
-	result := map[string]string{}
-	for _, entry := range goEnvironment(target) {
-		key, value, _ := strings.Cut(entry, "=")
-		switch key {
-		case "GOOS", "GOARCH", "GOARM64", "CGO_ENABLED", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOPROXY":
-			result[key] = value
-		}
-	}
-	return result
-}
-
-func artifactPin(rows map[string]any, name string) string {
-	value, _ := rows[name].(string)
-	return value
 }

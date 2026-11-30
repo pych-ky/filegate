@@ -1,3 +1,4 @@
+// Recovery of interrupted update preparation.
 package hostvm
 
 import (
@@ -6,6 +7,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// updatePreparationRecoveryArgs reconstructs checked arguments for the interrupted update.
 func (r *Runtime) updatePreparationRecoveryArgs(out string, req, prep Object) ([]string, error) {
 	requestPath := filepath.Join(filepath.Dir(out), "request.json")
 	root := filepath.Dir(filepath.Dir(filepath.Dir(out)))

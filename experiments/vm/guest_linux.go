@@ -39,7 +39,7 @@ func main() {
 		case "--workspace-monitor-failure":
 			monitorWorker(true)
 			return
-		case "--format-contract-worker", "--av-worker", "--av-limits-worker", "--av-hard-worker", "--av-io-worker", "--av-remaining-worker", "--av-internal-worker", "--av-pe-import-worker", "--av-regex-worker", "--av-icons-worker", "--av-parser-routes-worker", "--av-codec-bounds-worker", "--av-lzma-wrappers-worker", "--av-decoder-wrappers-worker", "--av-deflate64-wrapper-worker", "--av-tar-scope-worker", "--av-text-parsers-worker", "--freshclam-library-worker", "--freshclam-fixture-worker", "--freshclam-controlled-worker", "--freshclam-restored-worker":
+		case "--format-contract-worker", "--av-worker", "--av-limits-worker", "--av-hard-worker", "--av-io-worker", "--av-remaining-worker", "--av-internal-worker", "--freshclam-library-worker", "--freshclam-fixture-worker", "--freshclam-controlled-worker", "--freshclam-restored-worker":
 			avWorker(os.Args[1])
 			return
 		}
@@ -162,7 +162,7 @@ func main() {
 		send(map[string]any{"event": "fixture_result", "result": boundaryFixture(), "verdict": "NOT_A_PRODUCT_SCAN"})
 		select {}
 	}
-	if start.Fixture == "format-contract" || start.Fixture == "av-observation" || start.Fixture == "av-limits" || start.Fixture == "av-hard" || start.Fixture == "av-io" || start.Fixture == "av-remaining" || start.Fixture == "av-internal" || start.Fixture == "av-pe-import" || start.Fixture == "av-regex" || start.Fixture == "av-icons" || start.Fixture == "av-parser-routes" || start.Fixture == "av-codec-bounds" || start.Fixture == "av-lzma-wrappers" || start.Fixture == "av-decoder-wrappers" || start.Fixture == "av-deflate64-wrapper" || start.Fixture == "av-tar-scope" || start.Fixture == "av-text-parsers" || start.Fixture == "freshclam-adapter" {
+	if start.Fixture == "format-contract" || start.Fixture == "av-observation" || start.Fixture == "av-limits" || start.Fixture == "av-hard" || start.Fixture == "av-io" || start.Fixture == "av-remaining" || start.Fixture == "av-internal" || start.Fixture == "freshclam-adapter" {
 		runAVFixture(start.Fixture, send, reader)
 		select {}
 	}

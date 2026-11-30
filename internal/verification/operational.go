@@ -1,3 +1,4 @@
+// Verify operational behavior and privacy with synthetic inputs.
 package verification
 
 import (
@@ -5,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -19,12 +21,18 @@ import (
 var privateMarkers = map[string]string{"body": "FG_SYNTHETIC_PRIVATE_BODY_20261029", "filename": "FG_SYNTHETIC_PRIVATE_FILENAME_20261029", "entry": "FG_SYNTHETIC_PRIVATE_ENTRY_20261029", "path": "FG_SYNTHETIC_PRIVATE_PATH_20261029", "password": "FG_SYNTHETIC_PRIVATE_PASSWORD_20261029", "query": "FG_SYNTHETIC_PRIVATE_QUERY_20261029", "token": "FG_SYNTHETIC_PRIVATE_TOKEN_20261029", "http_error_body": "synthetic error body must not become an original"}
 var privateBody = []byte(privateMarkers["body"] + "\n" + privateMarkers["password"] + "\n")
 
+// init registers the operational and privacy suites.
 func init() {
 	Register("operational", runOperational)
+	// Run the suite in privacy mode.
 	Register("privacy", func(h *Harness) { h.Mode = "privacy"; runOperational(h) })
+	// Run the suite in API privacy mode.
 	Register("privacy-api", func(h *Harness) { h.Mode = "privacy-api"; runOperational(h) })
+	// Run the suite in installation mode.
 	Register("install", func(h *Harness) { h.Mode = "install"; runOperational(h) })
 }
+
+// NetworkFactory provides the transport source for the local network fixture.
 func NetworkFactory(info Object) string {
 	return `package acquire
 import ("context"; "crypto/tls"; "crypto/x509"; "fmt"; "net"; "net/http"; "net/netip")
@@ -43,6 +51,8 @@ func transport() *http.Transport {
 }
 `
 }
+
+// StartNetworkFixture starts the local network fixture and return its shutdown function.
 func StartNetworkFixture(h *Harness) (Object, func()) {
 	binary := filepath.Join(h.Out, "tls-fixture")
 	result := Execute(h.Root, []string{"go", "build", "-trimpath", "-buildvcs=false", "-o", binary, "./experiments/product/url_fixture"}, nil, 3*time.Minute)
@@ -55,12 +65,21 @@ func StartNetworkFixture(h *Harness) (Object, func()) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	Must(cmd.Start())
+	ready := false
+	// Reap the fixture if its startup output cannot be read or decoded.
+	defer func() {
+		if !ready {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
 	reader := bufio.NewReader(stdout)
 	type lineResult struct {
 		body []byte
 		err  error
 	}
 	first := make(chan lineResult, 1)
+	// Read the fixture startup line asynchronously.
 	go func() { line, err := reader.ReadBytes('\n'); first <- lineResult{line, err} }()
 	var info Object
 	select {
@@ -68,19 +87,17 @@ func StartNetworkFixture(h *Harness) (Object, func()) {
 		Must(line.err)
 		info = Decode(line.body)
 	case <-time.After(10 * time.Second):
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
 		panic(Failure{"tls_fixture_start_timeout"})
 	}
+	ready = true
+	// Stop the local network fixture and record its output.
 	return info, func() {
-		Must(cmd.Process.Signal(syscall.SIGTERM))
+		signalErr := cmd.Process.Signal(syscall.SIGTERM)
 		finished := make(chan lineResult, 1)
+		// Collect the fixture output and exit status.
 		go func() {
-			line, err := io.ReadAll(reader)
-			if err == nil {
-				err = cmd.Wait()
-			}
-			finished <- lineResult{line, err}
+			line, readErr := io.ReadAll(reader)
+			finished <- lineResult{line, errors.Join(signalErr, readErr, cmd.Wait())}
 		}()
 		select {
 		case line := <-finished:
@@ -89,6 +106,7 @@ func StartNetworkFixture(h *Harness) (Object, func()) {
 			h.Record["tls_fixture_counts"] = Decode(bytes.TrimSpace(line.body))["counts"]
 		case <-time.After(10 * time.Second):
 			_ = cmd.Process.Kill()
+			_ = stdout.Close()
 			<-finished
 			h.Record["tls_fixture_stopped"] = false
 			panic(Failure{"tls_fixture_stop_timeout"})
@@ -102,6 +120,7 @@ type operational struct {
 	ui                 *UIClient
 }
 
+// observe records an observation and check it for private markers.
 func (s *operational) observe(name string, status int, value any) {
 	body := string(Encoded(value))
 	if s.ui != nil {
@@ -114,6 +133,8 @@ func (s *operational) observe(name string, status int, value any) {
 	s.observations = append(s.observations, Object{"name": name, "status": status, "response": Decode([]byte(`{"value":` + body + `}`))["value"]})
 	WriteJSON(filepath.Join(s.h.Out, "observations.json"), s.observations)
 }
+
+// argvObserve inspects the arguments of a child process owned by the suite.
 func (s *operational) argvObserve(cmd *exec.Cmd, name string) {
 	r := Execute(s.h.Root, []string{"/bin/ps", "-p", fmt.Sprint(cmd.Process.Pid), "-o", "command="}, nil, 5*time.Second)
 	s.h.Check(name+"_argv_available", r.ExitCode == 0 && len(bytes.TrimSpace(r.Stdout)) > 0)
@@ -128,6 +149,7 @@ func (s *operational) argvObserve(cmd *exec.Cmd, name string) {
 	s.h.Check(name+"_argv_has_no_synthetic_secrets", len(matches) == 0)
 }
 
+// mcpObserved runs the test MCP process and record its requests and output.
 func (s *operational) mcpObserved(messages []Object) (int, map[int64]Object) {
 	cmd := exec.Command(s.h.Binary, "--data-dir", s.h.Data, "mcp")
 	stdin, err := cmd.StdinPipe()
@@ -137,6 +159,7 @@ func (s *operational) mcpObserved(messages []Object) (int, map[int64]Object) {
 	cmd.Stderr = &stderr
 	Must(cmd.Start())
 	waited := false
+	// Reap the owned MCP process if the check fails early.
 	defer func() {
 		if !waited {
 			_ = cmd.Process.Kill()
@@ -150,6 +173,7 @@ func (s *operational) mcpObserved(messages []Object) (int, map[int64]Object) {
 	}
 	Must(stdin.Close())
 	done := make(chan error, 1)
+	// Collect the MCP child exit status.
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done:
@@ -170,6 +194,8 @@ func (s *operational) mcpObserved(messages []Object) (int, map[int64]Object) {
 	}
 	return cmd.ProcessState.ExitCode(), replies
 }
+
+// metadata submits a fixture while observing its metadata transport when requested.
 func (s *operational) metadata(kind string, metadata Object, body []byte, observe bool) (int, Object) {
 	if !observe {
 		source := Str(metadata, "source")
@@ -193,6 +219,7 @@ func (s *operational) metadata(kind string, metadata Object, body []byte, observ
 	Must(err)
 	Must(s.h.Process.Process.Signal(syscall.SIGSTOP))
 	resumed := false
+	// Resume the test broker if the check stops early.
 	defer func() {
 		if !resumed {
 			_ = s.h.Process.Process.Signal(syscall.SIGCONT)
@@ -206,6 +233,7 @@ func (s *operational) metadata(kind string, metadata Object, body []byte, observ
 	cmd.Stderr = &stderr
 	Must(cmd.Start())
 	waited := false
+	// Reap the owned CLI process if the check fails early.
 	defer func() {
 		if !waited {
 			_ = cmd.Process.Kill()
@@ -216,6 +244,7 @@ func (s *operational) metadata(kind string, metadata Object, body []byte, observ
 	Must(s.h.Process.Process.Signal(syscall.SIGCONT))
 	resumed = true
 	done := make(chan error, 1)
+	// Collect the CLI child exit status.
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done:
@@ -232,6 +261,8 @@ func (s *operational) metadata(kind string, metadata Object, body []byte, observ
 	s.observe(fmt.Sprint("cli_", kind, "_", len(s.observations)), code, value)
 	return code, value
 }
+
+// apiErrors checks the expected API error responses.
 func (s *operational) apiErrors() {
 	cases := []struct {
 		path  string
@@ -248,6 +279,8 @@ func (s *operational) apiErrors() {
 		s.h.Check("api_rejects_"+strings.ToLower(test.code), status == 400 && ErrorCode(value) == test.code)
 	}
 }
+
+// noMarkers verifies that private markers are absent from recorded output.
 func (s *operational) noMarkers(name string) {
 	matches := []string{}
 	combined := bytesJoin(s.h.Logs, s.h.Responses)
@@ -259,6 +292,8 @@ func (s *operational) noMarkers(name string) {
 	s.h.Check(name, len(matches) == 0, Object{"matched_labels": matches})
 	Write(filepath.Join(s.h.Out, "service-output.bin"), bytesJoin(s.h.Logs))
 }
+
+// runOperational runs the operational or privacy suite in isolated state.
 func runOperational(h *Harness) {
 	h.Record["mode"] = h.Mode
 	h.Record["vm_executed"] = false
@@ -282,7 +317,7 @@ func runOperational(h *Harness) {
 	}
 	if h.Mode == "privacy-api" {
 		health := h.Start()
-		h.Check("gates_closed", GatesClosed(health))
+		h.Check("product_gates_enabled", gatesMatch(health, true))
 		s.apiErrors()
 		status, jobs := h.Request("GET", "/v1/jobs", nil, nil, nil)
 		counts := Object{}
@@ -306,6 +341,8 @@ func runOperational(h *Harness) {
 	}
 	s.privacy()
 }
+
+// privacy checks that private fixture values stay out of outward-facing results.
 func (s *operational) privacy() {
 	h := s.h
 	fixture := filepath.Join(h.InputDirectory, privateMarkers["path"]+".txt")
@@ -320,7 +357,7 @@ func (s *operational) privacy() {
 	Write(filepath.Join(h.Out, "synthetic.zip"), archive.Bytes())
 	Write(filepath.Join(h.Out, "synthetic.txt"), privateBody)
 	health := h.Start()
-	h.Check("gates_closed", GatesClosed(health))
+	h.Check("product_gates_enabled", gatesMatch(health, true))
 	s.argvObserve(h.Process, "broker")
 	code, receipt := s.metadata("file", Object{"source": fixture, "idempotency_key": "privacy-cli-file", "expected_type": "txt"}, nil, true)
 	id := Str(receipt, "job_id")
@@ -358,6 +395,7 @@ func (s *operational) privacy() {
 	s.ui = &UIClient{H: h, Origin: "http://" + target.Host, bootstrap: target.Fragment}
 	s.ui.Authenticate()
 	h.Check("ui_internal_authentication", status == 200 && s.ui.session != "")
+	// Send a local UI request and record its response.
 	uiRequest := func(method, path string, body []byte, headers map[string]string, auth bool) (int, Object) {
 		status, _, raw := s.ui.Request(method, path, body, headers, auth, true, true)
 		h.Responses = append(h.Responses, raw)
@@ -383,7 +421,11 @@ func (s *operational) privacy() {
 	s.noMarkers("synthetic_secrets_absent_from_logs_responses_diagnostics")
 	s.ui.CheckLogs()
 }
+
+// base64Raw encodes JSON as unpadded URL-safe Base64.
 func base64Raw(value any) string { return base64.RawURLEncoding.EncodeToString(Encoded(value)) }
+
+// runInstall verifies installation and update behavior with local binaries.
 func runInstall(s *operational) {
 	h := s.h
 	second, installer := filepath.Join(h.Out, "filegate-update"), filepath.Join(h.Out, "filegate-install")
@@ -401,6 +443,7 @@ func runInstall(s *operational) {
 	hashes := []string{FileDigest(first), FileDigest(second)}
 	h.Check("update_uses_a_distinct_binary", hashes[0] != hashes[1])
 	prefix := filepath.Join(h.Temporary, "installed")
+	// Run the local installer and verify its reported result.
 	invoke := func(binary, expected string, success bool) {
 		r := Execute(h.Root, []string{installer, "--source", binary, "--sha256", expected, "--prefix", prefix}, nil, 20*time.Second)
 		value := Decode(r.Stdout)
@@ -414,7 +457,7 @@ func runInstall(s *operational) {
 	h.Check("initial_install_hash_and_permissions", FileDigest(installed) == hashes[0] && info.Mode().Perm() == 0500)
 	h.Binary = installed
 	health := h.Start()
-	h.Check("installed_service_gates_closed", Get(health, "pass_enabled") == false && Get(health, "release_enabled") == false)
+	h.Check("installed_service_product_gates_enabled", gatesMatch(health, true))
 	input := filepath.Join(h.InputDirectory, "synthetic.txt")
 	Write(input, privateBody)
 	code, receipt := s.metadata("file", Object{"source": input, "idempotency_key": "install-state"}, nil, false)
@@ -425,7 +468,7 @@ func runInstall(s *operational) {
 	Must(err)
 	h.Check("atomic_update_retains_previous_binary", link == "versions/"+hashes[1] && FileDigest(filepath.Join(prefix, "versions", hashes[0], "filegate")) == hashes[0] && h.ServiceAlive())
 	code, value := h.CLI("health")
-	h.Check("updated_cli_connects_existing_service", code == 0 && Get(value, "release_enabled") == false)
+	h.Check("updated_cli_connects_existing_service", code == 0 && gatesMatch(value, true))
 	h.Stop(false)
 	h.Start()
 	code, replay := s.metadata("file", Object{"source": input, "idempotency_key": "install-state"}, nil, false)

@@ -1,3 +1,4 @@
+// Verify resource-pressure handling with synthetic observations.
 package verification
 
 import (
@@ -11,7 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// init registers the pressure suite.
 func init() { Register("pressure", runPressure) }
+
+// pressureBuild builds an isolated broker with resource-pressure observations.
 func pressureBuild(h *Harness) {
 	Must(os.Mkdir(filepath.Join(h.Out, "core-records"), 0700))
 	path := filepath.Join(h.Root, "internal/pressure/monitor_darwin.go")
@@ -45,6 +49,8 @@ func (m *Monitor) Read() (Sample, error) {
 	builds := []Object{BuildOverlay(h, "pressure", h.Binary, map[string]string{path: source, corePath: capture}), BuildOverlay(h, "core-refusal", h.Binary+"-core-refusal", map[string]string{corePath: refuse})}
 	h.Record["builds"] = builds
 }
+
+// runPressure verifies that pressure handling stops it safely and preserves state.
 func runPressure(h *Harness) {
 	if h.Binary == "" {
 		h.Binary = filepath.Join(h.Out, "filegate")
@@ -54,16 +60,19 @@ func runPressure(h *Harness) {
 	h.Record["real_pressure_induced"] = false
 	h.Record["real_clock_changed"] = false
 	h.Record["vm_started"] = false
-	h.Record["not_demonstrated"] = []string{"native VM warning/critical termination", "real OS pressure transition", "release write interruption while PASS gate is closed"}
+	h.Record["not_demonstrated"] = []string{"native VM warning/critical termination", "real OS pressure transition", "release write interruption"}
 	state := filepath.Join(h.Out, "pressure-state.json")
 	marker := filepath.Join(h.Data, "host-pressure.blocked")
+	// Set the simulated pressure state.
 	writeState := func(level, clock int64, failed bool) {
 		atomicFixture(state, Encoded(Object{"level": level, "continuous_ns": clock * 1000000000, "failed": failed}))
 	}
+	// Check that the current pressure state blocks intake.
 	denied := func(key, reason string) {
 		status, value := h.Request("POST", "/v1/jobs", Object{"source_kind": "local", "root_id": "fixture", "source": "pressure.txt", "idempotency_key": key}, nil, nil)
 		h.Check(key+"_refused", status == 503 && ErrorCode(value) == reason)
 	}
+	// Wait for the expected fixture marker state.
 	waitMarker := func(present bool) {
 		deadline := time.Now().Add(4 * time.Second)
 		for Exists(marker) != present && time.Now().Before(deadline) {
@@ -71,6 +80,7 @@ func runPressure(h *Harness) {
 		}
 		h.Check(fmt.Sprint("pressure_marker_", present), Exists(marker) == present)
 	}
+	// Verify that the normal pressure window permits intake again.
 	normal := func(clock int64, restart bool) {
 		writeState(1, clock, false)
 		denied(fmt.Sprint("normal-start-", clock), "HOST_RESOURCE_PRESSURE")
@@ -93,7 +103,7 @@ func runPressure(h *Harness) {
 	Write(filepath.Join(h.InputDirectory, "pressure.txt"), []byte("FileGate harmless pressure fixture.\n"))
 	writeState(1, 100, false)
 	health := h.Start()
-	h.Check("all_acceptance_gates_closed", GatesClosed(health))
+	h.Check("product_gates_enabled", gatesMatch(health, true))
 	h.CapacitySuccess("pressure-before", true)
 	observations := []Object{}
 	for index, test := range []struct {
@@ -199,6 +209,8 @@ func runPressure(h *Harness) {
 	h.Check("service_outputs_empty", outputBytes == 0)
 	pressureSnapshot(h)
 }
+
+// pressureSnapshot saves a snapshot of the test database.
 func pressureSnapshot(h *Harness) {
 	target := filepath.Join(h.Out, "state.sqlite")
 	source, err := sql.Open("sqlite3", filepath.Join(h.Data, "state.sqlite"))

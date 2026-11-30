@@ -1,3 +1,4 @@
+# Local build and verification artifacts
 __pycache__/
 experiments/**/.build/
 experiments/**/.cache/
@@ -10,7 +11,7 @@ experiments/**/baseline/
 experiments/**/previous/
 experiments/**/sources/
 experiments/**/build-context/
-experiments/av/fixtures/
+experiments/av/**/fixtures/
 experiments/**/*candidate*/**/*.json
 experiments/av/fixed_adapter_integration/*.json
 experiments/av/runtime-observations.json
@@ -23,3 +24,10 @@ experiments/av/candidates/**/*.cfg
 experiments/av/tar_classification_candidate/runtime-*.txt
 experiments/update/bridge_candidate/guest-candidate
 experiments/vm/block_io_candidate_02/vm-guest-crossbuild
+
+# Local project documents and verification records
+*.md
+/experiments/stage0-gates.json
+/experiments/av/adopted-bindings.json
+/experiments/av/observation-specification.json
+/experiments/contracts/driver-failure-modes.json

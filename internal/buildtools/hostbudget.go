@@ -1,3 +1,4 @@
+// Validation of the approved host-budget contract change.
 package buildtools
 
 import (

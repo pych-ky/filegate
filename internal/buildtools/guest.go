@@ -1,9 +1,8 @@
+// Guest-image inode inventories and allowed replacement checks.
 package buildtools
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +56,7 @@ func inodeLinks(ctx context.Context, debugfs, image, staging string, records []i
 	return parseStatLinks(string(out), inodes, byInode)
 }
 
+// parseStatLinks checks debugfs inode records against the inventory and extracts their link counts.
 func parseStatLinks(out string, inodes []string, byInode map[string]imageRecord) (map[string]string, error) {
 	blocks := strings.Split(out, "debugfs: stat <")
 	if len(blocks) != len(inodes)+1 {
@@ -90,6 +90,7 @@ func parseStatLinks(out string, inodes []string, byInode map[string]imageRecord)
 // restoreDirectories gives owner access back to every directory of a tree this process extracted, top-down, without
 // following symbolic links or changing files, so hardlinked or linked targets keep their modes.
 func restoreDirectories(root string) error {
+	// Restore owner access without following directory symlinks.
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.IsDir() {
 			return err
@@ -143,7 +144,7 @@ func imageDigests(ctx context.Context, debugfs, image, staging, root string) (di
 		local := filepath.Join(root, filepath.FromSlash(record.Path))
 		names := aliases[record.Inode]
 		sort.Strings(names)
-		digest := imageDigest{Path: record.Path, Mode: record.Mode, UID: record.UID, GID: record.GID, Size: record.Size, Links: links[record.Inode], Aliases: strings.Join(names, "\n")}
+		entry := imageDigest{Path: record.Path, Mode: record.Mode, UID: record.UID, GID: record.GID, Size: record.Size, Links: links[record.Inode], Aliases: strings.Join(names, "\n")}
 		switch record.Mode & 0170000 {
 		case 0040000:
 		case 0100000:
@@ -151,15 +152,15 @@ func imageDigests(ctx context.Context, debugfs, image, staging, root string) (di
 			if err != nil || fmt.Sprint(len(body)) != record.Size {
 				return nil, fmt.Errorf("extracted file differs from its inode: %s", record.Path)
 			}
-			digest.Content = digestHex(body)
+			entry.Content = digest(body)
 		case 0120000:
-			if digest.Content, err = os.Readlink(local); err != nil {
+			if entry.Content, err = os.Readlink(local); err != nil {
 				return nil, err
 			}
 		default:
 			return nil, fmt.Errorf("unsupported image inode type: %s", record.Path)
 		}
-		digests[i] = digest
+		digests[i] = entry
 	}
 	return digests, nil
 }
@@ -206,10 +207,5 @@ func compareImages(ctx context.Context, debugfs, parent, derived, staging string
 	encodedAfter, _ := json.Marshal(after)
 	return map[string]any{"entries_including_root": len(before), "entries_by_type": kinds, "non_replaced_identical": len(before) - len(changes), "replaced": changes,
 		"compared_fields":      []string{"path", "type", "mode", "uid", "gid", "size", "link_count", "hardlink_alias_paths", "content_sha256_or_link_target"},
-		"parent_digest_sha256": digestHex(encodedBefore), "derived_digest_sha256": digestHex(encodedAfter)}, nil
-}
-
-func digestHex(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])
+		"parent_digest_sha256": digest(encodedBefore), "derived_digest_sha256": digest(encodedAfter)}, nil
 }

@@ -1,3 +1,4 @@
+// Broker startup, service state and persistent job records.
 package broker
 
 import (
@@ -30,8 +31,10 @@ const stateDriver = "sqlite3-filegate-state"
 
 const statePragmas = "PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON; PRAGMA max_page_count=32768; PRAGMA journal_size_limit=67108864; PRAGMA wal_autocheckpoint=256;"
 
+// init registers the SQLite connection driver used by the broker.
 func init() { sql.Register(stateDriver, &sqlite3.SQLiteDriver{ConnectHook: configureStateConnection}) }
 
+// configureStateConnection checks the SQLite durability and resource settings.
 func configureStateConnection(c *sqlite3.SQLiteConn) error {
 	if _, err := c.Exec(statePragmas, nil); err != nil {
 		return err
@@ -108,6 +111,7 @@ CREATE TABLE IF NOT EXISTS scan_definition_snapshots (attempt_id TEXT PRIMARY KE
 CREATE TABLE IF NOT EXISTS rejection_evidence (evidence_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id), object_id TEXT NOT NULL, input_sha256 TEXT NOT NULL, report_sha256 TEXT NOT NULL, reason_code TEXT NOT NULL, validated_at TEXT NOT NULL);
 `
 
+// randomID generates a random suffix for a persistent identifier.
 func randomID() string {
 	var p [16]byte
 	if _, err := rand.Read(p[:]); err != nil {
@@ -116,6 +120,7 @@ func randomID() string {
 	return hex.EncodeToString(p[:])
 }
 
+// Open opens the broker database and starts the configured service components.
 func Open(c Config) (*Broker, error) {
 	if c.DataDir == "" || !filepath.IsAbs(c.DataDir) {
 		return nil, failure("INVALID_CONFIGURATION", 400)
@@ -146,6 +151,7 @@ func Open(c Config) (*Broker, error) {
 		return nil, failure("RESOURCE_BUSY", 429)
 	}
 	ok := false
+	// Release the state lock if broker startup fails.
 	defer func() {
 		if !ok {
 			lock.Close()
@@ -185,6 +191,7 @@ func Open(c Config) (*Broker, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+	// Close the database if broker startup fails.
 	defer func() {
 		if !ok {
 			db.Close()
@@ -215,6 +222,7 @@ func Open(c Config) (*Broker, error) {
 		return nil, storageError()
 	}
 	b := &Broker{db: db, config: c, lock: lock, active: make(map[string]*ingestRun), openedAt: time.Now(), scanWake: make(chan struct{}, 1), scanStop: make(chan struct{}), scanDone: make(chan struct{}), retentionDone: make(chan struct{})}
+	// Stop the pressure monitor if broker startup fails.
 	defer func() {
 		if !ok && b.pressure != nil {
 			b.pressure.monitor.Close()
@@ -262,6 +270,7 @@ func Open(c Config) (*Broker, error) {
 	return b, nil
 }
 
+// Close stops active work, waits for service loops and closes the database.
 func (b *Broker) Close() error {
 	b.mu.Lock()
 	if b.closed {
@@ -332,6 +341,7 @@ func (b *Broker) Close() error {
 	return nil
 }
 
+// identifier checks the spelling and length of a persistent identifier.
 func identifier(s string) bool {
 	if len(s) < 1 || len(s) > 128 {
 		return false
@@ -344,14 +354,30 @@ func identifier(s string) bool {
 	return true
 }
 
-func encode(v any) []byte  { p, _ := json.Marshal(v); return p }
+// validGeneratedID checks for the given prefix and a lowercase random ID suffix.
+func validGeneratedID(id, prefix string) bool {
+	suffix, ok := strings.CutPrefix(id, prefix)
+	if !ok || len(suffix) != 32 {
+		return false
+	}
+	decoded, err := hex.DecodeString(suffix)
+	return err == nil && hex.EncodeToString(decoded) == suffix
+}
+
+// encode encodes a broker record as JSON for storage or response sizing.
+func encode(v any) []byte { p, _ := json.Marshal(v); return p }
+
+// hash returns the lowercase hexadecimal SHA-256 digest of a string.
 func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-func nowText() string      { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// nowText formats the current UTC time for a broker record.
+func nowText() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// readJob loads and decodes one job record.
 func readJob(ctx context.Context, q queryer, id string) (Job, error) {
 	var body []byte
 	if err := q.QueryRowContext(ctx, "SELECT data FROM jobs WHERE id=?", id).Scan(&body); errors.Is(err, sql.ErrNoRows) {
@@ -369,6 +395,39 @@ func readJob(ctx context.Context, q queryer, id string) (Job, error) {
 	}
 	return j, nil
 }
+
+// queryIDs collects a single-column result in the order returned by SQLite.
+func (b *Broker) queryIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	// Scan the first column into a string ID.
+	return queryRows(ctx, b.db, func(row *sql.Rows) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	}, query, args...)
+}
+
+// queryRows reads and closes a complete result before callers use the single database connection again.
+func queryRows[T any](ctx context.Context, db *sql.DB, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, storageError()
+	}
+	defer rows.Close()
+	var result []T
+	for rows.Next() {
+		row, err := scan(rows)
+		if err != nil {
+			return nil, storageError()
+		}
+		result = append(result, row)
+	}
+	if rows.Err() != nil {
+		return nil, storageError()
+	}
+	return result, nil
+}
+
+// writeJob stores the current job with its indexed completion time.
 func writeJob(ctx context.Context, tx *sql.Tx, j Job) error {
 	finished := int64(0)
 	if j.FinishedAt != "" {
@@ -382,6 +441,16 @@ func writeJob(ctx context.Context, tx *sql.Tx, j Job) error {
 	return err
 }
 
+// writeJobAndAttempt records the same state in the current job and its attempt.
+func writeJobAndAttempt(ctx context.Context, tx *sql.Tx, j Job) error {
+	if err := writeJob(ctx, tx, j); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID)
+	return err
+}
+
+// Get reads one job and projects its current availability and display details.
 func (b *Broker) Get(ctx context.Context, id string) (Job, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -400,10 +469,6 @@ func (b *Broker) Get(ctx context.Context, id string) (Job, error) {
 		err = b.projectDisplayName(ctx, &j)
 	}
 	return j, err
-}
-func (b *Broker) List(ctx context.Context) ([]Job, error) {
-	page, err := b.ListPage(ctx, "", 100)
-	return page.Jobs, err
 }
 
 // admission checks pressure, recovery, the management database files and free space; newOriginalBytes is the
@@ -459,6 +524,7 @@ func (b *Broker) databaseBudget(q queryer) error {
 	return nil
 }
 
+// validateRequest checks the intake source, metadata and expected input constraints.
 func (b *Broker) validateRequest(r Request) (Request, string, error) {
 	if !identifier(r.IdempotencyKey) {
 		return r, "", failure("INVALID_IDEMPOTENCY_KEY", 400)

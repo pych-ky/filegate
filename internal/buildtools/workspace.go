@@ -1,3 +1,4 @@
+// Creation, source synchronization and use of isolated build workspaces.
 package buildtools
 
 import (
@@ -41,11 +42,13 @@ type WorkspaceResult struct {
 	Removed   int    `json:"removed"`
 }
 
+// DefaultVerification returns the standard local verification directory.
 func DefaultVerification() (string, error) {
 	home, err := os.UserHomeDir()
 	return filepath.Join(home, "Library/Application Support/FileGate/verification"), err
 }
 
+// Repository resolves the explicit repository path or the current Git root.
 func Repository(path string) (string, error) {
 	if path != "" {
 		return canonical(path)
@@ -58,6 +61,7 @@ func Repository(path string) (string, error) {
 	return canonical(strings.TrimSpace(string(body)))
 }
 
+// workspaceOptions canonicalizes the workspace settings and checks the directory boundaries.
 func workspaceOptions(options WorkspaceOptions) (WorkspaceOptions, error) {
 	var err error
 	if options.Repository, err = Repository(options.Repository); err != nil {
@@ -84,11 +88,13 @@ func workspaceOptions(options WorkspaceOptions) (WorkspaceOptions, error) {
 	return options, nil
 }
 
+// within checks whether a path is equal to or below a base directory.
 func within(path, base string) bool {
 	name, err := filepath.Rel(base, path)
 	return err == nil && name != ".." && !strings.HasPrefix(name, ".."+string(filepath.Separator))
 }
 
+// managed decides which source and document paths may be synchronized.
 func managed(name string) bool {
 	if filepath.IsAbs(name) || filepath.ToSlash(filepath.Clean(name)) != name {
 		return false
@@ -110,11 +116,13 @@ func managed(name string) bool {
 	return len(parts) > 1 && (parts[0] == "experiments" || parts[0] == "cmd" || parts[0] == "internal" || parts[0] == "scripts")
 }
 
+// WorkspacePath returns the validated workspace root without syncing sources.
 func WorkspacePath(options WorkspaceOptions) (string, error) {
 	checked, err := workspaceOptions(options)
 	return checked.Root, err
 }
 
+// Workspace synchronizes the allowed sources and optionally runs a command under the workspace lock.
 func Workspace(ctx context.Context, options WorkspaceOptions, argv []string, cwd string, stdout, stderr io.Writer) (WorkspaceResult, int, error) {
 	options, err := workspaceOptions(options)
 	if err != nil {
@@ -140,6 +148,7 @@ func Workspace(ctx context.Context, options WorkspaceOptions, argv []string, cwd
 		return WorkspaceResult{}, 1, errors.New("workspace is already in use")
 	}
 	var slots []*os.File
+	// Release the verification locks when the workspace operation returns.
 	defer func() {
 		for _, file := range slots {
 			file.Close()
@@ -212,6 +221,7 @@ func Workspace(ctx context.Context, options WorkspaceOptions, argv []string, cwd
 	return result, 1, err
 }
 
+// syncSources copies the approved source inventory and verifies the synchronized bytes.
 func syncSources(ctx context.Context, options WorkspaceOptions) (WorkspaceResult, error) {
 	statePath, err := checked(options.Root, "workspace-state.json")
 	if err != nil {

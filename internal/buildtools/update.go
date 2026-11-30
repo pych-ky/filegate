@@ -1,3 +1,4 @@
+// Construction of the official definition-update runtime.
 package buildtools
 
 import (
@@ -18,6 +19,7 @@ import (
 	"filegate.local/filegate/internal/qemuruntime"
 )
 
+// freshclamSources records the module and adapter source digests for an update build.
 func freshclamSources(repository string) (map[string]string, error) {
 	result := map[string]string{}
 	for _, name := range []string{"go.mod", "go.sum"} {
@@ -48,6 +50,7 @@ func freshclamSources(repository string) (map[string]string, error) {
 	return result, nil
 }
 
+// verifyFreshclam checks the adapter receipt against current sources and the Linux arm64 binary.
 func verifyFreshclam(repository, binary, receipt string) error {
 	value, err := object(receipt)
 	if err != nil {
@@ -87,6 +90,7 @@ func verifyFreshclam(repository, binary, receipt string) error {
 	return nil
 }
 
+// buildImageTools resolves and checks the tools needed to build the update image.
 func buildImageTools(ctx context.Context) (map[string]string, error) {
 	result := map[string]string{}
 	for name, path := range map[string]string{"mke2fs": "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs", "debugfs": "/opt/homebrew/opt/e2fsprogs/sbin/debugfs", "mke2fs_config": "/opt/homebrew/etc/mke2fs.conf"} {
@@ -104,6 +108,7 @@ func buildImageTools(ctx context.Context) (map[string]string, error) {
 	return result, nil
 }
 
+// extractInitramfs expands the pinned initramfs into an isolated staging directory.
 func extractInitramfs(ctx context.Context, path, directory string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -126,6 +131,7 @@ func extractInitramfs(ctx context.Context, path, directory string) error {
 	return nil
 }
 
+// reuseUpdate reuses a prior update build only after matching its pinned inputs.
 func reuseUpdate(previousPath, out string, sources map[string]string, profile av.Revision, tools map[string]string, library string) (string, error) {
 	if err := privateFile(previousPath); err != nil {
 		return "", err
@@ -171,9 +177,6 @@ func reuseUpdate(previousPath, out string, sources map[string]string, profile av
 	priorRoot := str(previous, "workspace")
 	for path, expected := range sources {
 		name := path
-		if within(path, priorRoot) {
-			name = path
-		}
 		currentRoot := findWorkspace(sources, path)
 		if currentRoot != "" && within(path, currentRoot) {
 			relative, _ := filepath.Rel(currentRoot, path)
@@ -210,6 +213,7 @@ func reuseUpdate(previousPath, out string, sources map[string]string, profile av
 	return receipt, nil
 }
 
+// findWorkspace derives an update workspace from the registered build source paths.
 func findWorkspace(sources map[string]string, path string) string {
 	for name := range sources {
 		if filepath.Base(name) == "go.mod" && filepath.Base(filepath.Dir(name)) != "vm" && filepath.Base(filepath.Dir(name)) != "contracts" && within(path, filepath.Dir(name)) {
@@ -219,17 +223,11 @@ func findWorkspace(sources map[string]string, path string) string {
 	return ""
 }
 
+// BuildUpdate builds a distinct official update image and writes its runtime registration.
 func BuildUpdate(ctx context.Context, options BuildOptions) (map[string]any, error) {
-	repository, err := Repository(options.Repository)
+	repository, verification, err := buildPaths(options)
 	if err != nil {
 		return nil, err
-	}
-	verification := options.Verification
-	if verification == "" {
-		verification, err = DefaultVerification()
-		if err != nil {
-			return nil, err
-		}
 	}
 	unlock, err := buildLock(repository, verification)
 	if err != nil {
@@ -328,8 +326,8 @@ func BuildUpdate(ctx context.Context, options BuildOptions) (map[string]any, err
 	if err = verifyFreshclam(repository, freshclam, freshclamBuild); err != nil {
 		return nil, err
 	}
-	observation := filepath.Join(repository, "experiments/av/observation-specification.json")
-	if mustSHA(observation) != observationSHA {
+	observation, err := checked(repository, observationSpecification)
+	if err != nil || verifyObservation(observation, observationSHA) != nil {
 		return nil, errors.New("UPDATE_OBSERVATION_CHANGED")
 	}
 	fixture, err := nested(baseline, "av_fixture")
@@ -368,6 +366,9 @@ func BuildUpdate(ctx context.Context, options BuildOptions) (map[string]any, err
 		actual, err := SHA(path)
 		if err != nil || actual != hash {
 			return nil, errors.New("baseline Go source binding changed")
+		}
+		if name == retiredAdapterBindings || name == retiredDriverFailureModes {
+			continue
 		}
 		sources[path] = hash
 	}

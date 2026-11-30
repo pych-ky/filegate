@@ -1,3 +1,4 @@
+// Linux clock reading across sleep and reboot boundaries.
 package update
 
 import (
@@ -7,6 +8,7 @@ import (
 	"time"
 )
 
+// ReadClock reads the current Linux boot, UTC and boot-time clock values.
 func ReadClock() (Clock, error) {
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	var ts unix.Timespec

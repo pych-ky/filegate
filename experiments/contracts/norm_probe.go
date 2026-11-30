@@ -1,3 +1,4 @@
+// Check the Unicode comparison rules for ZIP paths.
 package main
 
 import (
@@ -29,6 +30,7 @@ func main() {
 		panic(err)
 	}
 	fold := cases.Fold()
+	// Apply the fixed normalization and case folding to one path.
 	key := func(s string) string { return norm.NFC.String(fold.String(norm.NFC.String(s))) }
 	fixtures := []struct {
 		A, B  string

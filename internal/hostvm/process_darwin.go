@@ -1,5 +1,6 @@
 //go:build darwin
 
+// Darwin process identity and ownership checks.
 package hostvm
 
 /*
@@ -38,6 +39,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// BootUUID reads the host boot identifier.
 func BootUUID() (string, error) {
 	v, e := unix.Sysctl("kern.bootsessionuuid")
 	v = strings.TrimSpace(strings.ToLower(v))
@@ -46,6 +48,8 @@ func BootUUID() (string, error) {
 	}
 	return v, nil
 }
+
+// NativeIdentity reads native process identity on Darwin.
 func NativeIdentity(pid int) (Object, error) {
 	var b, a [4]C.uint64_t
 	e := C.filegate_usage(C.int(pid), &b[0])
@@ -75,6 +79,8 @@ func NativeIdentity(pid int) (Object, error) {
 	}
 	return Object{"pid": pid, "start_abstime": uint64(a[0]), "exit_abstime": uint64(a[1]), "resident_bytes": uint64(a[2]), "footprint_bytes": uint64(a[3]), "process_group": uint64(group), "uid": uint64(uid)}, nil
 }
+
+// GroupEmpty checks whether the native process group is empty.
 func GroupEmpty(group int) (bool, error) {
 	if group <= 1 {
 		return false, Error("CONTROL_GROUP_INVALID")
@@ -86,6 +92,8 @@ func GroupEmpty(group int) (bool, error) {
 	}
 	return count == 0, nil
 }
+
+// signalOwned signals the process after checking its identity.
 func signalOwned(identity Object, signal syscall.Signal) error {
 	back := IdentityReadback(identity)
 	if back["same_identity_live"] != true {

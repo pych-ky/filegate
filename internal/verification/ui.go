@@ -1,3 +1,4 @@
+// Verify the FileGate UI through its local HTTP interface.
 package verification
 
 import (
@@ -19,6 +20,7 @@ type UIClient struct {
 	bootstrap, session string
 }
 
+// Request sends a local UI request and return its status, headers, and body.
 func (u *UIClient) Request(method, path string, body []byte, headers map[string]string, auth, origin, csrf bool) (int, http.Header, []byte) {
 	target, err := url.Parse(u.Origin)
 	Must(err)
@@ -53,6 +55,8 @@ func (u *UIClient) Request(method, path string, body []byte, headers map[string]
 	Must(err)
 	return response.StatusCode, response.Header, raw
 }
+
+// StartUI starts the test broker and confirm the local UI bootstrap is available.
 func StartUI(h *Harness) *UIClient {
 	h.Start()
 	status, value := h.Request("POST", "/v1/ui/bootstrap", Object{}, nil, nil)
@@ -66,17 +70,25 @@ func StartUI(h *Harness) *UIClient {
 	h.Check("owner_only_uds", info.Mode().Perm() == 0600)
 	return u
 }
+
+// Authenticate exchanges the bootstrap value for a test UI session.
 func (u *UIClient) Authenticate() {
 	body := Encoded(Object{"token": u.bootstrap})
 	status, headers, raw := u.Request("POST", "/ui/session", body, map[string]string{"Content-Type": "application/json"}, false, true, true)
 	u.session = Str(Decode(raw), "session")
 	u.H.Check("bootstrap_exchange_without_cookie", status == 200 && len(u.session) == 64 && headers.Get("Set-Cookie") == "")
 }
+
+// CheckLogs checks that the test UI authentication values are absent from service logs.
 func (u *UIClient) CheckLogs() {
 	combined := bytes.Join(u.H.Logs, []byte{'\n'})
 	u.H.Check("authentication_values_not_logged", (u.bootstrap == "" || !bytes.Contains(combined, []byte(u.bootstrap))) && (u.session == "" || !bytes.Contains(combined, []byte(u.session))))
 }
+
+// init registers the local HTTP UI suite.
 func init() { Register("ui", runUI) }
+
+// runUI checks the local UI bootstrap, requests, and job operations.
 func runUI(h *Harness) {
 	h.Record["scope"] = "real owner-only UDS and loopback HTTP UI; no VM, external network, or GUI execution"
 	h.Record["gui_executed"] = false
@@ -85,7 +97,9 @@ func runUI(h *Harness) {
 	Write(filepath.Join(h.Out, "input.txt"), input)
 	h.Record["input_sha256"] = Digest(input)
 	u := StartUI(h)
+	// Stop the test broker and check its logs.
 	defer func() { h.Stop(false); u.CheckLogs() }()
+	// Send a request using the active local UI session.
 	request := func(method, path string, body []byte, headers map[string]string) (int, http.Header, []byte) {
 		return u.Request(method, path, body, headers, true, true, true)
 	}
@@ -115,7 +129,7 @@ func runUI(h *Harness) {
 	h.Check("no_policy_or_release_override", status == 404 && release == 404)
 	status, _, raw := request("GET", "/v1/health", nil, nil)
 	health := Decode(raw)
-	h.Check("release_and_pass_remain_disabled", status == 200 && Get(health, "pass_enabled") == false && Get(health, "release_enabled") == false)
+	h.Check("release_and_pass_enabled", status == 200 && Get(health, "pass_enabled") == true && Get(health, "release_enabled") == true)
 	metadata := Object{"source_kind": "upload", "idempotency_key": "ui_e2e_intake", "display_name": "synthetic.txt", "expected_type": "txt"}
 	fields := map[string]string{"Content-Type": "application/octet-stream", "Idempotency-Key": "ui_e2e_intake", "X-FileGate-Metadata": base64.RawURLEncoding.EncodeToString(Encoded(metadata))}
 	status, _, raw = request("POST", "/v1/jobs/file", input, fields)

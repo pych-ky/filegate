@@ -1,3 +1,4 @@
+// Preparation of fixed AV fixture inputs and their manifest.
 package buildtools
 
 import (
@@ -10,6 +11,7 @@ import (
 	"filegate.local/filegate/internal/av"
 )
 
+// writeFixture writes fixture bytes to a new private file and syncs them.
 func writeFixture(path string, body []byte) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
 	if err != nil {
@@ -26,6 +28,7 @@ func writeFixture(path string, body []byte) error {
 	return closed
 }
 
+// GenerateAVFixtures writes the adopted AV inputs and records their observed contract identifiers.
 func GenerateAVFixtures(repository, out, observation string) (map[string]any, error) {
 	folder := filepath.Join(out, "product-fixtures")
 	if err := os.MkdirAll(folder, 0700); err != nil {
@@ -97,6 +100,7 @@ func GenerateAVFixtures(repository, out, observation string) (map[string]any, er
 		return nil, err
 	}
 	files := map[string]string{}
+	// Record hashes for the generated files in the fixture directory.
 	if err = filepath.Walk(out, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr

@@ -1,3 +1,4 @@
+// Setup and observation of the native watchdog service.
 package hostvm
 
 import (
@@ -7,13 +8,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// PlistBytes encodes the launch agent configuration for the watchdog.
 func PlistBytes(control, binary string) []byte {
+	// Escape a value for the launch agent property list.
 	escape := func(s string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(s)); return b.String() }
 	return []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>AbandonProcessGroup</key><false/><key>KeepAlive</key><false/><key>Label</key><string>com.filegate.stage0.integrated." + escape(filepath.Base(control)) + "</string><key>ProcessType</key><string>Background</string><key>ProgramArguments</key><array><string>" + escape(binary) + "</string><string>" + escape(filepath.Join(control, "config.json")) + "</string></array><key>RunAtLoad</key><true/><key>SoftResourceLimits</key><dict><key>Core</key><integer>0</integer></dict></dict></plist>\n")
 }
@@ -29,12 +35,15 @@ type Control struct {
 	StartDeniedReason string
 }
 
+// NativeControl constructs the controller for the selected profile.
 func (r *Runtime) NativeControl(out string, req Object, profile Profile, producerFD int) (*Control, error) {
 	if profile != ScanProfile && profile != UpdateProfile || producerFD != 3 {
 		return nil, Error("NATIVE_PROFILE_INVALID")
 	}
 	return &Control{Runtime: r, Out: out, Requested: req, Profile: profile, ProducerFD: producerFD}, nil
 }
+
+// Prepare prepares the watchdog directory and configuration.
 func (c *Control) Prepare(config Object, started uint64) (string, error) {
 	control, e := RandomPath("fgw-")
 	if e != nil {
@@ -98,6 +107,8 @@ func (c *Control) Prepare(config Object, started uint64) (string, error) {
 	c.Directory = control
 	return control, nil
 }
+
+// Bootstrap submits the prepared service to launchd.
 func (c *Control) Bootstrap(ctx context.Context) (Object, error) {
 	if !controlPattern.MatchString(c.Directory) {
 		return nil, Error("NATIVE_CONTROL_SCOPE_INVALID")
@@ -105,13 +116,15 @@ func (c *Control) Bootstrap(ctx context.Context) (Object, error) {
 	if e := SyncDirectory(c.Out); e != nil {
 		return nil, e
 	}
-	result, e := ControlledCommand(ctx, []string{"/bin/launchctl", "bootstrap", "gui/" + itoa(os.Getuid()), filepath.Join(c.Directory, "watchdog.plist")}, 15, filepath.Join(c.Out, "native-bootstrap-owner.json"), filepath.Join(c.Runtime.Root, "experiments/host"), c.ProducerFD, filepath.Join(c.Out, "native-bootstrap-dispatched.json"))
+	result, e := ControlledCommand(ctx, []string{"/bin/launchctl", "bootstrap", "gui/" + strconv.Itoa(os.Getuid()), filepath.Join(c.Directory, "watchdog.plist")}, 15, filepath.Join(c.Out, "native-bootstrap-owner.json"), filepath.Join(c.Runtime.Root, "experiments/host"), c.ProducerFD, filepath.Join(c.Out, "native-bootstrap-dispatched.json"))
 	if e != nil {
 		return result, e
 	}
 	_, e = WriteNew(filepath.Join(c.Out, "native-bootstrap-result.json"), result)
 	return result, e
 }
+
+// AuthorizeStart checks the startup evidence before authorizing the watchdog.
 func (c *Control) AuthorizeStart(events []Object) (bool, error) {
 	if c.StartRecorded {
 		return true, nil
@@ -142,6 +155,8 @@ func (c *Control) AuthorizeStart(events []Object) (bool, error) {
 	c.StartRecorded = true
 	return true, nil
 }
+
+// ProducerSource records the identity of the program producing the request.
 func (r *Runtime) ProducerSource() (Object, error) {
 	receipt, e := r.VerifyBuild()
 	if e != nil {
@@ -166,6 +181,8 @@ func (r *Runtime) ProducerSource() (Object, error) {
 	}
 	return Object{"schema": 1, "runner": r.Executable, "runner_sha256": actual, "vm_build_path": receiptPath, "vm_build_sha256": sha, "source_sha256": source}, nil
 }
+
+// Record persists the watchdog's results and supporting evidence.
 func (c *Control) Record(destination string, report Object) error {
 	body, e := Encoded(report)
 	if e != nil || len(body) > 16<<20 {
@@ -211,6 +228,8 @@ func (c *Control) Record(destination string, report Object) error {
 	_, e = WriteNew(filepath.Join(destination, name), report)
 	return e
 }
+
+// ReadPlan reads and validates the control plan for a request.
 func (r *Runtime) ReadPlan(out string, req Object, profile Profile) (Object, string, string, error) {
 	if profile != ScanProfile && profile != UpdateProfile {
 		return nil, "", "", Error("NATIVE_PROFILE_INVALID")
@@ -252,22 +271,27 @@ func (r *Runtime) ReadPlan(out string, req Object, profile Profile) (Object, str
 	}
 	return plan, control, HashBytes(b), nil
 }
+
+// ServiceAbsent checks whether launchd reports the expected service as absent.
 func ServiceAbsent(target string) (bool, error) {
 	if !regexpService(target) {
 		return false, Error("NATIVE_SERVICE_SCOPE_INVALID")
 	}
 	result := CommandResult(context.Background(), []string{"/bin/launchctl", "print", target}, 5*time.Second)
-	return Int(result, "exit_status") == 113 && stringsContains(Str(result, "stderr"), "Could not find service"), nil
+	return Int(result, "exit_status") == 113 && strings.Contains(Str(result, "stderr"), "Could not find service"), nil
 }
+
+// regexpService checks the service target against the current user's namespace.
 func regexpService(target string) bool {
-	prefix := "gui/" + itoa(os.Getuid()) + "/com.filegate.stage0.integrated."
+	prefix := "gui/" + strconv.Itoa(os.Getuid()) + "/com.filegate.stage0.integrated."
 	return len(target) > len(prefix) && target[:len(prefix)] == prefix && controlPattern.MatchString("/private/tmp/"+target[len(prefix):])
 }
-func stringsContains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
+
+// CommandResult runs a command with a deadline and captures its result.
 func CommandResult(ctx context.Context, args []string, timeout time.Duration) Object {
 	child, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := execCommandContext(child, args)
+	cmd := exec.CommandContext(child, args[0], args[1:]...)
 	var stdout, stderr boundedWriter
 	stdout.limit = 65536
 	stderr.limit = 65536
@@ -294,6 +318,8 @@ func CommandResult(ctx context.Context, args []string, timeout time.Duration) Ob
 	}
 	return Object{"exit_status": status, "stdout": out, "stderr": err}
 }
+
+// launchTarget formats the launchd target for the control directory.
 func launchTarget(control string) string {
 	return fmt.Sprintf("gui/%d/com.filegate.stage0.integrated.%s", os.Getuid(), filepath.Base(control))
 }

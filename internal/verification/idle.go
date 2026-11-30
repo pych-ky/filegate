@@ -1,3 +1,4 @@
+// Measure idle CPU and resident memory for the verification processes.
 package verification
 
 import (
@@ -14,7 +15,10 @@ import (
 	"time"
 )
 
+// init registers the idle measurement suite.
 func init() { Register("idle", runIdle) }
+
+// cpuSeconds converts a process CPU time string to seconds.
 func cpuSeconds(text string) float64 {
 	days := 0
 	if index := strings.LastIndexByte(text, '-'); index >= 0 {
@@ -54,6 +58,8 @@ func ownedUsage(h *Harness, owners []int) map[int]Object {
 	}
 	return rows
 }
+
+// runIdle records ten minutes of CPU and memory samples from the test broker and MCP process.
 func runIdle(h *Harness) {
 	h.Check("macos_idle_measurement", runtime.GOOS == "darwin")
 	h.Record["scope"] = "single 10-minute UI-closed idle measurement of broker plus initialized stdio MCP"
@@ -79,7 +85,7 @@ func runIdle(h *Harness) {
 	}
 	h.Record["vm_configured"] = configured
 	health := h.Start(extra...)
-	h.Check("acceptance_and_release_gates_closed", GatesClosed(health))
+	h.Check("product_gates_enabled", gatesMatch(health, true))
 	cmd := exec.Command(h.Binary, "--data-dir", h.Data, "mcp")
 	stdin, err := cmd.StdinPipe()
 	Must(err)
@@ -90,12 +96,14 @@ func runIdle(h *Harness) {
 	Must(cmd.Start())
 	stopped := false
 	var mcpOutput []byte
+	// Stop the owned MCP process and record its output on exit.
 	defer func() {
 		if stopped {
 			return
 		}
 		_ = stdin.Close()
 		done := make(chan error, 1)
+		// Collect the owned MCP process exit status.
 		go func() { done <- cmd.Wait() }()
 		select {
 		case err := <-done:
@@ -114,6 +122,7 @@ func runIdle(h *Harness) {
 	Must(err)
 	reader := bufio.NewReader(stdout)
 	response := make(chan []byte, 1)
+	// Read the MCP initialization reply.
 	go func() {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
@@ -201,6 +210,7 @@ func runIdle(h *Harness) {
 		err  error
 	}
 	readDone := make(chan remainingResult, 1)
+	// Read the remaining MCP output before the child exits.
 	go func() { body, err := io.ReadAll(reader); readDone <- remainingResult{body, err} }()
 	select {
 	case result := <-readDone:
@@ -212,6 +222,7 @@ func runIdle(h *Harness) {
 		panic(Failure{"mcp_stop_timeout"})
 	}
 	done := make(chan error, 1)
+	// Collect the owned MCP process exit status.
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:

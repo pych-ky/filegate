@@ -1,3 +1,4 @@
+// Admission and accounting for retained scan and update reports.
 package broker
 
 import (

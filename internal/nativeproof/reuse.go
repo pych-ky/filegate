@@ -1,3 +1,4 @@
+// Checked reuse of an adopted watchdog build.
 package nativeproof
 
 import (
@@ -13,6 +14,7 @@ import (
 // adoptedReceiptSHA is the adopted candidate-10 scan build receipt that pins the native binary and its launchagent_death proof; reuse accepts no other receipt.
 const adoptedReceiptSHA = "bfb5503a69a170e498d04911d2ee36317d492920837d41569941c9de49320e10"
 
+// adoptedBinaryPath locates the adopted watchdog binary.
 func adoptedBinaryPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -56,6 +58,7 @@ func adoptedChain(r *hostvm.Runtime, receiptPath, proofPath, binarySHA, sourceSH
 	return proof, nil
 }
 
+// fileIdentity records the file identity at the given path.
 func fileIdentity(path string) (object, error) {
 	var stat unix.Stat_t
 	if err := unix.Lstat(path, &stat); err != nil {
@@ -141,11 +144,13 @@ func Reuse(repo, out, receiptPath, proofPath string) (report object, returned er
 	return report, err
 }
 
+// mustHash returns the file digest when it can be read.
 func mustHash(path string) string {
 	sum, _ := hostvm.HashFile(path)
 	return sum
 }
 
+// copyNewFile copies the source into a new file at the destination.
 func copyNewFile(source, target string) error {
 	body, err := os.ReadFile(source)
 	if err != nil {

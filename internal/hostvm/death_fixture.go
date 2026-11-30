@@ -1,3 +1,4 @@
+// Evidence for watchdog termination during a controlled fixture run.
 package hostvm
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 )
 
+// deathFixtureConfig recognizes a configuration for the watchdog termination fixture.
 func deathFixtureConfig(r *Runtime, config Object) bool {
 	if config["watchdog_death_fixture"] != true || Str(config, "mode") != "qemu" || Str(config, "fixture") != "transfer" || config["require_launchagent"] != true {
 		return false
@@ -20,6 +22,7 @@ func deathFixtureConfig(r *Runtime, config Object) bool {
 	return ok && Equal(arguments, want)
 }
 
+// deathHoldObservation reads the fixture's recorded hold observation.
 func deathHoldObservation(run string) (Object, []byte, error) {
 	observation, body, err := Read(filepath.Join(run, "fixture-observation.json"), ControlLimit)
 	if err != nil {
@@ -34,6 +37,7 @@ func deathHoldObservation(run string) (Object, []byte, error) {
 	return observation, body, nil
 }
 
+// deathEvents collects persisted and received events for the fixture.
 func deathEvents(client *net.UnixConn, pending []byte, received []Object, directory string) ([]Object, []Object, error) {
 	if client.SetReadDeadline(time.Now().Add(time.Millisecond)) != nil {
 		return nil, nil, Error("DEATH_FIXTURE_EVENT_READ_FAILED")
@@ -76,6 +80,7 @@ func deathEvents(client *net.UnixConn, pending []byte, received []Object, direct
 	return received, disk, nil
 }
 
+// deathMilestones compares the observed milestones of the two event streams.
 func deathMilestones(disk, received []Object) ([]Object, error) {
 	names := []string{"WATCHDOG_STARTED", "GUARDIAN_READY", "MONITOR_READY", "TRANSFER_ALLOWED"}
 	channels := make([]map[string]Object, 2)
@@ -117,6 +122,7 @@ func deathMilestones(disk, received []Object) ([]Object, error) {
 	return ordered, nil
 }
 
+// watchdogDeath records the supervised termination fixture result.
 func (r *Runtime) watchdogDeath(ctx context.Context, config, report Object, client *net.UnixConn, pending []byte, events, tracked []Object) ([]Object, error) {
 	if !deathFixtureConfig(r, config) || ctx.Err() != nil {
 		return events, Error("DEATH_FIXTURE_CONFIGURATION_INVALID")
@@ -167,7 +173,7 @@ func (r *Runtime) watchdogDeath(ctx context.Context, config, report Object, clie
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	events, disk, err = deathEvents(client, nil, events, directory)
+	events, _, err = deathEvents(client, nil, events, directory)
 	if err != nil {
 		return events, err
 	}
@@ -217,6 +223,7 @@ func (r *Runtime) watchdogDeath(ctx context.Context, config, report Object, clie
 	return events, nil
 }
 
+// validateDeathFixtureProof verifies the resulting watchdog termination evidence.
 func (r *Runtime) validateDeathFixtureProof(native Object) error {
 	if Str(native, "kind") != "qemu_watchdog_death" || native["passed"] != true || Map(native, "terminal") != nil || native["qemu_started"] != true ||
 		native["normal_completion_disabled"] != true || native["all_exited_without_child_signal"] != true || native["stop_events_observed"] != false ||

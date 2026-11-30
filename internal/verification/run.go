@@ -1,3 +1,4 @@
+// Parse verification commands and record the outcome of a suite.
 package verification
 
 import (
@@ -5,25 +6,30 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+// external checks whether a path lies strictly inside the repository.
 func external(root, path string) bool {
 	relative, err := filepath.Rel(root, path)
 	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
 }
+
+// sources hashes the source files included in a verification record.
 func sources(root string) map[string]string {
 	files := map[string]string{}
 	for _, name := range []string{"go.mod", "go.sum"} {
 		files[name] = FileDigest(filepath.Join(root, name))
 	}
 	for _, directory := range []string{"cmd", "internal", "experiments"} {
+		// Collect source files and skip private directories.
 		Must(filepath.WalkDir(filepath.Join(root, directory), func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -48,6 +54,8 @@ func sources(root string) map[string]string {
 	}
 	return files
 }
+
+// parse validates the suite options and resolves the input and output paths.
 func parse(args []string) (Options, error) {
 	var options Options
 	options.Paths = map[string]string{}
@@ -97,6 +105,7 @@ func parse(args []string) (Options, error) {
 		options.Paths[name] = *value
 	}
 	if cases != "" {
+		// Split case names on commas and spaces.
 		options.Cases = strings.FieldsFunc(cases, func(r rune) bool { return r == ',' || r == ' ' })
 	}
 	if options.Suite == "basic" && options.Mode == "intake-capacity" {
@@ -160,6 +169,8 @@ func parse(args []string) (Options, error) {
 	}
 	return options, nil
 }
+
+// Run executes a verification suite and records its results and cleanup.
 func Run(args []string) (code int) {
 	options, err := parse(args)
 	if err != nil {
@@ -170,12 +181,16 @@ func Run(args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "VERIFICATION_OUTPUT_CREATE_FAILED")
 		return 2
 	}
+	// An individual suite cannot certify a product stage or authorize customer use.
 	h := &Harness{Options: options, Record: Object{"schema": 1, "suite": options.Suite, "passed": false, "stage0_passed": false, "stage3_completed": false, "customer_operation_enabled": false}}
+	// Record the suite outcome and persist the report.
 	defer func() {
 		if failure := recover(); failure != nil {
 			h.Record["failure"] = failureRecord(failure)
 		}
+		// Stop the test broker and close tracked connections.
 		func() {
+			// Record failures that occur during cleanup.
 			defer func() {
 				if failure := recover(); failure != nil {
 					h.Record["cleanup_failure"] = failureRecord(failure)
@@ -224,18 +239,18 @@ func Run(args []string) (code int) {
 	}()
 	before := sources(options.Root)
 	h.Record["source_sha256"] = before
-	names := make([]string, 0, len(before))
-	for name := range before {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(before)) {
 		Write(filepath.Join(options.Out, "sources", name), Read(filepath.Join(options.Root, name)))
 		h.Check("source_snapshot_"+name, FileDigest(filepath.Join(options.Out, "sources", name)) == before[name])
 	}
 	h.Checks = nil
 	overlaySuite := options.Suite == "pressure" || options.Suite == "intake-capacity" || options.Suite == "intake-recovery"
-	if h.Binary == "" && options.Suite != "update-control" && options.Suite != "update-fixture" && options.Suite != "update-network-state" && options.Suite != "acquire" && options.Suite != "release-boundary" && options.Suite != "release-replay" && options.Suite != "release-prepublish" && options.Suite != "release-unknown" && options.Suite != "release-unknown-abort" && !overlaySuite {
+	skipDefaultBuild := []string{
+		"acquire",
+		"release-boundary", "release-prepublish", "release-replay", "release-unknown", "release-unknown-abort",
+		"update-control", "update-fixture", "update-network-state",
+	}
+	if h.Binary == "" && !overlaySuite && !slices.Contains(skipDefaultBuild, options.Suite) {
 		h.Binary = filepath.Join(options.Out, "filegate")
 		command := []string{"go", "build", "-trimpath", "-buildvcs=false", "-o", h.Binary, "./cmd/filegate"}
 		built := Execute(options.Root, command, nil, 3*time.Minute)
@@ -256,6 +271,8 @@ func Run(args []string) (code int) {
 	suites[options.Suite](h)
 	return 0
 }
+
+// failureRecord converts a verification failure to its structured report form.
 func failureRecord(failure any) Object {
 	switch value := failure.(type) {
 	case Failure:
@@ -267,14 +284,11 @@ func failureRecord(failure any) Object {
 	}
 }
 
+// VerifyMain lists the registered suites or run the selected verification command.
 func VerifyMain(args []string) int {
 	unix.Umask(0077)
 	if len(args) == 1 && args[0] == "--list" {
-		names := make([]string, 0, len(suites))
-		for name := range suites {
-			names = append(names, name)
-		}
-		sort.Strings(names)
+		names := slices.Sorted(maps.Keys(suites))
 		fmt.Println(string(Encoded(Object{"schema": 1, "suites": names, "python_dependency": false})))
 		return 0
 	}

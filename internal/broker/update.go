@@ -1,3 +1,4 @@
+// Broker coordination of antivirus definition updates.
 package broker
 
 import (
@@ -28,6 +29,7 @@ type UpdateStatus struct {
 	Reason                 string `json:"reason,omitempty"`
 }
 
+// configureUpdates loads the update store and verifies any configured runtime binding.
 func (b *Broker) configureUpdates() error {
 	store, err := updatecontrol.OpenHostClock(b.db)
 	if err != nil {
@@ -65,6 +67,7 @@ func (b *Broker) configureUpdates() error {
 	return nil
 }
 
+// recoverUpdates reconciles pending update runtimes and waiting jobs at startup.
 func (b *Broker) recoverUpdates() error {
 	if b.updates == nil || !b.updates.initialized {
 		return nil
@@ -73,27 +76,12 @@ func (b *Broker) recoverUpdates() error {
 	if err != nil {
 		return failure(err.Error(), 503)
 	}
-	control, err := b.updates.store.Recover(now)
-	if err != nil {
+	if _, err := b.updates.store.Recover(now); err != nil {
 		return failure(err.Error(), 503)
 	}
-	rows, err := b.db.Query("SELECT update_id FROM update_runtime WHERE state!='FINISHED' ORDER BY rowid")
+	pending, err := b.queryIDs(context.Background(), "SELECT update_id FROM update_runtime WHERE state!='FINISHED' ORDER BY rowid")
 	if err != nil {
-		return storageError()
-	}
-	var pending []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) != nil {
-			rows.Close()
-			return storageError()
-		}
-		pending = append(pending, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return storageError()
+		return err
 	}
 	for _, id := range pending {
 		result, _ := b.updates.store.RecoverRuntime(b.updates.runtime, id)
@@ -105,7 +93,7 @@ func (b *Broker) recoverUpdates() error {
 	if err != nil {
 		return failure(err.Error(), 503)
 	}
-	control, err = b.updates.store.Read(now)
+	control, err := b.updates.store.Read(now)
 	if err != nil {
 		return failure(err.Error(), 503)
 	}
@@ -115,6 +103,7 @@ func (b *Broker) recoverUpdates() error {
 	return b.resolveUpdateWaitersLocked(control, now)
 }
 
+// pendingUpdates totals bytes reserved by update attempts.
 func (b *Broker) pendingUpdates(q queryer) (int64, error) {
 	if b.updates == nil {
 		return 0, nil
@@ -126,12 +115,7 @@ func (b *Broker) pendingUpdates(q queryer) (int64, error) {
 	return pending, nil
 }
 
-func (b *Broker) UpdateState() (UpdateStatus, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.updateStateLocked(nil)
-}
-
+// updateStateLocked projects the persisted update control into the current API status.
 func (b *Broker) updateStateLocked(view *releaseView) (UpdateStatus, error) {
 	status := UpdateStatus{ControlState: "UNINITIALIZED"}
 	if b.updates == nil || !b.updates.initialized {
@@ -176,6 +160,7 @@ func (b *Broker) updateStateLocked(view *releaseView) (UpdateStatus, error) {
 	return status, nil
 }
 
+// closeUpdates stops and waits for an active update before broker shutdown.
 func (b *Broker) closeUpdates() error {
 	if b.updates == nil || !b.updates.initialized {
 		return nil

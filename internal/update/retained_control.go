@@ -1,3 +1,4 @@
+// Validation of update control artifacts retained by the host.
 package update
 
 import (

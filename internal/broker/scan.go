@@ -1,3 +1,4 @@
+// Scan queue, VM configuration and report receipt handling.
 package broker
 
 import (
@@ -29,11 +30,16 @@ type scanRun struct {
 	progress   *ScanProgress
 }
 
+// stop requests that the scan finish as interrupted.
 func (r *scanRun) stop() { r.stopFor("INTERRUPTED") }
+
+// stopFor records the first stop reason and signals the scan.
 func (r *scanRun) stopFor(reason string) {
+	// Close the stop channel only for the first caller.
 	r.stopOnce.Do(func() { r.stopReason = reason; close(r.stopped) })
 }
 
+// metadataFor derives format metadata from the intake request.
 func metadataFor(r Request) scanMetadata {
 	var m scanMetadata
 	if r.SourceKind == "local" {
@@ -50,6 +56,8 @@ func metadataFor(r Request) scanMetadata {
 	}
 	return m
 }
+
+// digestFile hashes the file for scan configuration or evidence checks.
 func digestFile(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -63,6 +71,7 @@ func digestFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// configureVM validates and binds the configured VM runner before use.
 func (b *Broker) configureVM() error {
 	if b.config.VM == nil {
 		return nil
@@ -107,12 +116,15 @@ func (b *Broker) configureVM() error {
 	return nil
 }
 
+// wakeScan signals the scan loop that its queue or control state may have changed.
 func (b *Broker) wakeScan() {
 	select {
 	case b.scanWake <- struct{}{}:
 	default:
 	}
 }
+
+// scanLoop starts runnable jobs from the scan queue.
 func (b *Broker) scanLoop() {
 	defer close(b.scanDone)
 	for {
@@ -163,6 +175,7 @@ func (b *Broker) scanLoop() {
 	}
 }
 
+// errorReason extracts the stable reason code for a broker failure.
 func errorReason(err error) string {
 	var e *Error
 	if errors.As(err, &e) {
@@ -171,6 +184,7 @@ func errorReason(err error) string {
 	return "SCANNER_ERROR"
 }
 
+// prepareScan prepares an active scan attempt and reserves its resources.
 func (b *Broker) prepareScan(id string) (*scanRun, error) {
 	if err := b.pressureGateLocked(); err != nil {
 		return nil, err
@@ -252,10 +266,7 @@ func (b *Broker) prepareScan(id string) (*scanRun, error) {
 			return nil, storageError()
 		}
 	}
-	if err = writeJob(ctx, tx, j); err != nil {
-		return nil, storageError()
-	}
-	if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID); err != nil {
+	if writeJobAndAttempt(ctx, tx, j) != nil {
 		return nil, storageError()
 	}
 	if tx.Commit() != nil {
@@ -269,6 +280,7 @@ func (b *Broker) prepareScan(id string) (*scanRun, error) {
 	return &scanRun{job: j, directory: directory, stopped: make(chan struct{}), accepted: make(chan struct{}, 1), definition: definition}, nil
 }
 
+// finishQueued settles a queued scan that cannot start.
 func (b *Broker) finishQueued(id, reason string) error {
 	ctx := context.Background()
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -292,10 +304,7 @@ func (b *Broker) finishQueued(id, reason string) error {
 	j.FinishedAt = nowText()
 	j.RuntimeCleanupComplete = true
 	j.Coverage.AVResult = "inconclusive"
-	if writeJob(ctx, tx, j) != nil {
-		return storageError()
-	}
-	if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID); err != nil {
+	if writeJobAndAttempt(ctx, tx, j) != nil {
 		return storageError()
 	}
 	if _, err = tx.Exec("DELETE FROM scan_queue WHERE job_id=?", id); err != nil {
@@ -307,6 +316,7 @@ func (b *Broker) finishQueued(id, reason string) error {
 	return nil
 }
 
+// acceptReport validates and stores a report for the active scan attempt.
 func (b *Broker) acceptReport(run *scanRun) (scanReport, string, error) {
 	report, digest, err := decodeReport(filepath.Join(run.directory, "output", "report.json"), run.job, run.definitionBinding())
 	if err != nil {
@@ -348,10 +358,7 @@ func (b *Broker) acceptReport(run *scanRun) (scanReport, string, error) {
 			j.ReasonCodes = append(j.ReasonCodes, "MALWARE_DETECTED")
 		}
 	}
-	if writeJob(ctx, tx, j) != nil {
-		return report, digest, storageError()
-	}
-	if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID); err != nil {
+	if writeJobAndAttempt(ctx, tx, j) != nil {
 		return report, digest, storageError()
 	}
 	if _, err = tx.Exec("UPDATE runtime_runs SET report_sha256=? WHERE attempt_id=?", digest, j.AttemptID); err != nil {
@@ -363,6 +370,7 @@ func (b *Broker) acceptReport(run *scanRun) (scanReport, string, error) {
 	return report, digest, nil
 }
 
+// scanPhase updates the active scan's persisted phase.
 func (b *Broker) scanPhase(run *scanRun, phase string, allocated int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -380,10 +388,7 @@ func (b *Broker) scanPhase(run *scanRun, phase string, allocated int64) error {
 		return failure("REPORT_VALIDATION_FAILED", 409)
 	}
 	j.Phase = phase
-	if writeJob(ctx, tx, j) != nil {
-		return storageError()
-	}
-	if _, err = tx.Exec("UPDATE attempts SET data=? WHERE id=?", encode(j), j.AttemptID); err != nil {
+	if writeJobAndAttempt(ctx, tx, j) != nil {
 		return storageError()
 	}
 	if _, err = tx.Exec("UPDATE runtime_runs SET state=?,raw_written=? WHERE attempt_id=?", phase, allocated, j.AttemptID); err != nil {
@@ -395,6 +400,7 @@ func (b *Broker) scanPhase(run *scanRun, phase string, allocated int64) error {
 	return nil
 }
 
+// writePrivate writes a JSON value to a new private file.
 func writePrivate(path string, value any) error {
 	body, err := json.Marshal(value)
 	if err != nil {

@@ -1,3 +1,4 @@
+// Fixture command dispatch.
 package fixtures
 
 import (
@@ -8,6 +9,7 @@ import (
 	"filegate.local/filegate/internal/freshclamadapter"
 )
 
+// Run dispatches a named fixture with the supplied arguments.
 func Run(arguments []string, input io.Reader, output io.Writer) error {
 	flags := flag.NewFlagSet("filegate-fixtures", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -52,6 +54,7 @@ func Run(arguments []string, input io.Reader, output io.Writer) error {
 	}
 }
 
+// Main returns the fixture command's exit code.
 func Main(arguments []string) int {
 	if err := Run(arguments, os.Stdin, os.Stdout); err != nil {
 		_, _ = io.WriteString(os.Stderr, "FIXTURE_VERIFICATION_FAILED\n")

@@ -1,3 +1,4 @@
+// Monitoring of elapsed-time limits for definition updates.
 package update
 
 import (
@@ -8,6 +9,7 @@ import (
 // Termination is requested before waiting for the SQLite writer.
 func (s *Store) Monitor(ctx context.Context, attempt Attempt, terminate func(string)) <-chan error {
 	done := make(chan error, 1)
+	// Read the continuous clock and signal when the update must stop.
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(time.Second)

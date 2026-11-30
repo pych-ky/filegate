@@ -1,3 +1,4 @@
+// Run local acquisition end-to-end verification.
 package verification
 
 import (
@@ -5,7 +6,10 @@ import (
 	"time"
 )
 
+// init registers the acquisition suite.
 func init() { Register("acquire", runAcquire) }
+
+// runAcquire runs the selected acquisition checks and record their results.
 func runAcquire(h *Harness) {
 	selection := "all"
 	if len(h.Cases) > 0 {

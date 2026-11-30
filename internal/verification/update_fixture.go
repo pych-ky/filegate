@@ -1,3 +1,4 @@
+// Verify update behavior with an isolated VM fixture.
 package verification
 
 import (
@@ -12,7 +13,10 @@ import (
 	"time"
 )
 
+// init registers the fixture update suite.
 func init() { Register("update-fixture", runUpdateFixture) }
+
+// selectedCase returns the first selected case or the fallback.
 func selectedCase(h *Harness, fallback string) string {
 	if len(h.Cases) == 0 {
 		return fallback
@@ -20,6 +24,8 @@ func selectedCase(h *Harness, fallback string) string {
 	h.Check("single_selected_case", len(h.Cases) == 1)
 	return h.Cases[0]
 }
+
+// SnapshotUpdate reads the update database and hash its recorded state.
 func SnapshotUpdate(path string, normal, stopped bool) Object {
 	immutable := stopped && !Exists(path+"-wal") && !Exists(path+"-shm")
 	before := ""
@@ -35,6 +41,7 @@ func SnapshotUpdate(path string, normal, stopped bool) Object {
 	var body []byte
 	Must(db.QueryRow("SELECT data FROM update_control").Scan(&body))
 	result["control"] = Decode(body)
+	// Read the requested rows as JSON values.
 	jsonRows := func(query string) []any {
 		rows, err := db.Query(query)
 		Must(err)
@@ -88,6 +95,8 @@ func SnapshotUpdate(path string, normal, stopped bool) Object {
 	}
 	return result
 }
+
+// FixtureRegistration loads and check the registered update fixture.
 func FixtureRegistration(h *Harness) Object {
 	workspace := h.Paths["vm-workspace"]
 	if workspace == "" {
@@ -124,6 +133,8 @@ func FixtureRegistration(h *Harness) Object {
 	h.Check("fixture_pin_bounds", len(pins) >= 12 && len(pins) <= 512)
 	return Object{"schema": 2, "profile": "filegate-update-fixture-v1", "fixture_only": true, "library_sha256": library, "workspace": workspace, "runner": runner, "helper": helper, "proof": proof, "sha256": pins}
 }
+
+// fixtureHelperOverlay builds an isolated helper for the selected update fixture.
 func fixtureHelperOverlay(h *Harness, manifest Object, mode string) {
 	workspace := Str(manifest, "workspace")
 	source := filepath.Join(workspace, "internal/fixturebridge/exchange.go")
@@ -156,6 +167,8 @@ func fixtureHelperOverlay(h *Harness, manifest Object, mode string) {
 	manifest["helper"] = helper
 	h.Record["fixture_overlay"] = Object{"mode": mode, "source_sha256": FileDigest(source), "replacement_sha256": FileDigest(target), "helper_sha256": FileDigest(helper), "real_adapter_used": true, "deadline_shortened": false, "live_guest_workspace_relay_maintained": mode == "deadline", "synthetic_heartbeat_or_resources": false}
 }
+
+// runUpdateFixture runs the selected VM update fixture and record its results.
 func runUpdateFixture(h *Harness) {
 	name := selectedCase(h, "bridge")
 	h.Check("fixture_case", name == "bridge" || name == "preparation-cancel" || name == "driver-death" || name == "deadline" || name == "invalid-final")
@@ -204,9 +217,11 @@ func runUpdateFixture(h *Harness) {
 	cmd.Stderr = stderr
 	Must(cmd.Start())
 	done := make(chan error, 1)
+	// Collect the fixture driver's exit status.
 	go func() { done <- cmd.Wait() }()
 	exited := false
 	observations := Object{"driver_pid": cmd.Process.Pid}
+	// Stop the fixture driver and retain its observations.
 	defer func() {
 		if !exited {
 			_ = cmd.Process.Signal(syscall.SIGTERM)

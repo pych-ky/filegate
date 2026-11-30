@@ -1,3 +1,4 @@
+// macOS clock reading across sleep and reboot boundaries.
 package update
 
 /*
@@ -20,6 +21,7 @@ import (
 	"time"
 )
 
+// ReadClock reads the current macOS boot, UTC and continuous clock values.
 func ReadClock() (Clock, error) {
 	boot, err := unix.Sysctl("kern.bootsessionuuid")
 	var ticks C.uint64_t

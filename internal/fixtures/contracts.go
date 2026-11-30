@@ -1,3 +1,4 @@
+// Comparison of format fixture results with the recorded contracts.
 package fixtures
 
 import (
@@ -6,12 +7,14 @@ import (
 	"path/filepath"
 )
 
+// same compares the JSON values used in fixture expectations.
 func same(a, b any) bool {
 	one, first := json.Marshal(a)
 	two, second := json.Marshal(b)
 	return first == nil && second == nil && string(one) == string(two)
 }
 
+// number reads an integral fixture value.
 func number(value any) int64 {
 	switch n := value.(type) {
 	case json.Number:
@@ -31,6 +34,7 @@ func number(value any) int64 {
 	return -1
 }
 
+// extraProductCases collects the additional product-format cases.
 func extraProductCases(directory string) ([]formatCase, error) {
 	body := []byte("<!doctype html><html><body>Synthetic login page</body></html>\n")
 	if err := os.WriteFile(filepath.Join(directory, "inputs/product-login.html"), body, 0600); err != nil {
@@ -61,6 +65,7 @@ func extraProductCases(directory string) ([]formatCase, error) {
 	return result, nil
 }
 
+// FormatContracts runs the format cases and records their contract results.
 func FormatContracts(archive, manifest, work, output string) error {
 	if !guest() {
 		return invalid

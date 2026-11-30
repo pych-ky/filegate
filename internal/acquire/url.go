@@ -1,3 +1,4 @@
+// URL intake validation, TLS connections, and bounded downloads.
 package acquire
 
 import (
@@ -17,6 +18,7 @@ const MaxBytes int64 = 250 << 20
 
 type Error string
 
+// Error returns the acquisition failure code.
 func (e Error) Error() string { return string(e) }
 
 var deniedNetworks = []netip.Prefix{
@@ -32,6 +34,7 @@ var deniedNetworks = []netip.Prefix{
 	netip.MustParsePrefix("3fff::/20"),
 }
 
+// publicAddress checks whether an address is permitted for URL intake.
 func publicAddress(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsGlobalUnicast() || addr.Zone() != "" || addr.Is6() && !netip.MustParsePrefix("2000::/3").Contains(addr) {
@@ -45,6 +48,7 @@ func publicAddress(addr netip.Addr) bool {
 	return true
 }
 
+// ValidateURL checks the syntax, scheme, and host allowed for intake.
 func ValidateURL(raw string) error {
 	if len(raw) == 0 || len(raw) > 8192 || strings.ContainsAny(raw, "\\\r\n\t ") {
 		return Error("INVALID_URL")
@@ -78,6 +82,7 @@ func ValidateURL(raw string) error {
 
 type idleConn struct{ net.Conn }
 
+// Read refreshes the read deadline before reading from the connection.
 func (c *idleConn) Read(p []byte) (int, error) {
 	if err := c.Conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return 0, err
@@ -85,6 +90,7 @@ func (c *idleConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
+// Write refreshes the write deadline before writing to the connection.
 func (c *idleConn) Write(p []byte) (int, error) {
 	if err := c.Conn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return 0, err
@@ -92,8 +98,10 @@ func (c *idleConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+// newTransport configures TLS with validated DNS results and bounded response headers.
 func newTransport(lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error), roots *tls.Config) *http.Transport {
 	t := &http.Transport{DisableCompression: true, DisableKeepAlives: true, ForceAttemptHTTP2: true, MaxResponseHeaderBytes: maxHeaderBytes, ResponseHeaderTimeout: 30 * time.Second}
+	// Resolve and validate the host before opening its TLS connection.
 	t.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		// Transport detaches request deadlines before invoking this dialer.
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -137,6 +145,7 @@ func newTransport(lookup func(context.Context, string, string) ([]netip.Addr, er
 	return t
 }
 
+// connectionError assigns the caller-provided code to an otherwise unclassified failure.
 func connectionError(ctx context.Context, err error, fallback Error) error {
 	result := normalizedError(ctx, err)
 	if result == Error("DOWNLOAD_INCOMPLETE") {
@@ -155,22 +164,26 @@ type Body struct {
 	transport   *http.Transport
 }
 
+// Open starts a validated URL download with the production transport.
 func Open(ctx context.Context, rawURL string) (*Body, error) {
 	return open(ctx, rawURL, transport())
 }
 
+// open validates the initial and redirected URLs and opens a bounded body.
 func open(ctx context.Context, rawURL string, t *http.Transport) (*Body, error) {
 	if err := ValidateURL(rawURL); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	client := &http.Client{Transport: t, CheckRedirect: func(request *http.Request, via []*http.Request) error {
-		if len(via) > 5 {
-			return Error("DOWNLOAD_REDIRECT_LIMIT")
-		}
-		request.Header.Del("Referer")
-		return ValidateURL(request.URL.String())
-	}}
+	client := &http.Client{Transport: t,
+		// Bound redirects and apply the same URL policy at every hop.
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) > 5 {
+				return Error("DOWNLOAD_REDIRECT_LIMIT")
+			}
+			request.Header.Del("Referer")
+			return ValidateURL(request.URL.String())
+		}}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		cancel()
@@ -193,6 +206,7 @@ func open(ctx context.Context, rawURL string, t *http.Transport) (*Body, error) 
 	return &Body{ReadCloser: response.Body, ContentType: response.Header.Get("Content-Type"), Length: response.ContentLength, ctx: ctx, cancel: cancel, transport: t}, nil
 }
 
+// validateResponse checks the status, framing, encoding, and size of a download.
 func validateResponse(response *http.Response) error {
 	_, contentRange := response.Header["Content-Range"]
 	encodings := response.Header.Values("Content-Encoding")
@@ -211,6 +225,7 @@ func validateResponse(response *http.Response) error {
 	return nil
 }
 
+// normalizedError maps acquisition failures to the public download codes.
 func normalizedError(ctx context.Context, err error) error {
 	var fixed Error
 	if errors.As(err, &fixed) {
@@ -226,6 +241,7 @@ func normalizedError(ctx context.Context, err error) error {
 	return Error("DOWNLOAD_INCOMPLETE")
 }
 
+// Read enforces the download size and expected content length.
 func (b *Body) Read(p []byte) (int, error) {
 	if b.read > MaxBytes {
 		return 0, Error("LIMIT_EXCEEDED")
@@ -250,6 +266,7 @@ func (b *Body) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Close cancels the download and closes its connection resources.
 func (b *Body) Close() error {
 	b.cancel()
 	err := b.ReadCloser.Close()

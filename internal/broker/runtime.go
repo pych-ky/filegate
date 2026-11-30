@@ -1,9 +1,11 @@
+// Scan execution, completion and recovery coordination.
 package broker
 
 import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -49,6 +51,7 @@ type runtimeEvent struct {
 	Progress          json.RawMessage `json:"progress,omitempty"`
 }
 
+// executeScan runs the configured scan helper and observes its report and stop state.
 func (b *Broker) executeScan(run *scanRun) {
 	select {
 	case <-run.stopped:
@@ -114,6 +117,7 @@ func (b *Broker) executeScan(run *scanRun) {
 	defer run.stop()
 	inputContext, finishInput := context.WithCancel(context.Background())
 	defer finishInput()
+	// Close the input descriptor after the worker has accepted it or the attempt ends.
 	go func() {
 		defer input.Close()
 		ticker := time.NewTicker(time.Second)
@@ -140,6 +144,7 @@ func (b *Broker) executeScan(run *scanRun) {
 	events := make(chan []byte, 8)
 	readingDone := make(chan struct{})
 	defer close(readingDone)
+	// Read bounded worker events until the output stream ends.
 	go func() {
 		defer close(events)
 		scanner := bufio.NewScanner(output)
@@ -160,6 +165,7 @@ func (b *Broker) executeScan(run *scanRun) {
 		}
 	}()
 	waited := make(chan error, 1)
+	// Report the child process exit without blocking event handling.
 	go func() { waited <- cmd.Wait() }()
 	deadline := time.NewTimer(315 * time.Second)
 	defer deadline.Stop()
@@ -316,6 +322,7 @@ func (b *Broker) executeScan(run *scanRun) {
 	b.finishScan(run, report, reason, true)
 }
 
+// readRuntimeSummary loads and validates the scan runtime summary.
 func readRuntimeSummary(run *scanRun) (runtimeSummary, error) {
 	return readRuntimeSummaryKeeping(run, nil)
 }
@@ -435,6 +442,7 @@ func readRuntimeSummaryKeeping(run *scanRun, normal *[]byte) (runtimeSummary, er
 	return summary, nil
 }
 
+// finishScan records scan completion while holding the broker lock.
 func (b *Broker) finishScan(run *scanRun, report *scanReport, reason string, clean bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -443,6 +451,7 @@ func (b *Broker) finishScan(run *scanRun, report *scanReport, reason string, cle
 	}
 }
 
+// finishScanLocked settles the scan result and releases resources only when cleanup is confirmed.
 func (b *Broker) finishScanLocked(run *scanRun, report *scanReport, reason string, clean bool) error {
 	var releaseSnapshot *scanReleaseSnapshot
 	if clean && reason == "" && run.definition != nil && report != nil && completeScanReport(*report) {
@@ -573,6 +582,7 @@ func (b *Broker) finishScanLocked(run *scanRun, report *scanReport, reason strin
 	return nil
 }
 
+// pendingRuntime totals the outstanding scan runtime reservations.
 func (b *Broker) pendingRuntime(q queryer) (int64, error) {
 	var pending int64
 	err := q.QueryRowContext(context.Background(), "SELECT coalesce(sum(max(0,raw_reserved-raw_written)+report_reserved+control_reserved),0) FROM runtime_runs WHERE state!='FINISHED'").Scan(&pending)
@@ -590,25 +600,17 @@ func (b *Broker) pendingRuntime(q queryer) (int64, error) {
 	return pending + releases + updates, nil
 }
 
+// recoverScans reconciles persisted scans before starting another scan.
 func (b *Broker) recoverScans() error {
-	rows, err := b.db.Query("SELECT job_id,attempt_id,directory,state FROM runtime_runs WHERE state!='FINISHED'")
-	if err != nil {
-		return storageError()
-	}
 	type recovery struct{ job, attempt, directory, state string }
-	var pending []recovery
-	for rows.Next() {
+	// Scan the persisted runtime identity and state needed by startup recovery.
+	pending, err := queryRows(context.Background(), b.db, func(row *sql.Rows) (recovery, error) {
 		var r recovery
-		if rows.Scan(&r.job, &r.attempt, &r.directory, &r.state) != nil {
-			rows.Close()
-			return storageError()
-		}
-		pending = append(pending, r)
-	}
-	err = rows.Err()
-	rows.Close()
+		err := row.Scan(&r.job, &r.attempt, &r.directory, &r.state)
+		return r, err
+	}, "SELECT job_id,attempt_id,directory,state FROM runtime_runs WHERE state!='FINISHED'")
 	if err != nil {
-		return storageError()
+		return err
 	}
 	for _, r := range pending {
 		if r.state == "REPORT_PRUNING" {
@@ -645,23 +647,9 @@ func (b *Broker) recoverScans() error {
 			return e
 		}
 	}
-	rows, err = b.db.Query("SELECT job_id FROM scan_queue WHERE attempt_id NOT IN (SELECT attempt_id FROM runtime_runs)")
+	queued, err := b.queryIDs(context.Background(), "SELECT job_id FROM scan_queue WHERE attempt_id NOT IN (SELECT attempt_id FROM runtime_runs)")
 	if err != nil {
-		return storageError()
-	}
-	var queued []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) != nil {
-			rows.Close()
-			return storageError()
-		}
-		queued = append(queued, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return storageError()
+		return err
 	}
 	for _, id := range queued {
 		if err = b.finishQueued(id, "INTERRUPTED"); err != nil {

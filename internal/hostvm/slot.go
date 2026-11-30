@@ -1,3 +1,4 @@
+// Ownership and recovery of the shared VM slot.
 package hostvm
 
 import (
@@ -7,6 +8,7 @@ import (
 	"time"
 )
 
+// producerIntent reads the producer's request and matching intent.
 func producerIntent(requestPath string) (Object, Object, error) {
 	intent, _, e := Read(filepath.Join(filepath.Dir(requestPath), "launch-intent.json"), RequestLimit)
 	if e != nil {
@@ -30,6 +32,8 @@ func producerIntent(requestPath string) (Object, Object, error) {
 	}
 	return intent, req, nil
 }
+
+// producerLockIdentity checks the lock descriptor against the producer's recorded path.
 func producerLockIdentity(fd int, requestPath string) (unix.Stat_t, error) {
 	var info, path unix.Stat_t
 	if unix.Fstat(fd, &info) != nil || unix.Lstat(filepath.Join(filepath.Dir(requestPath), "producer.lock"), &path) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || info.Uid != uint32(os.Getuid()) || info.Mode&07777 != 0600 || info.Size != 0 || info.Dev != path.Dev || info.Ino != path.Ino {
@@ -37,6 +41,8 @@ func producerLockIdentity(fd int, requestPath string) (unix.Stat_t, error) {
 	}
 	return info, nil
 }
+
+// ValidateProducerLock validates the producer's lock for startup or cleanup.
 func ValidateProducerLock(fd int, requestPath string, cleanup bool) error {
 	if fd != 3 && !cleanup {
 		return Error("STARTUP_LOCK_REQUIRED")
@@ -58,6 +64,8 @@ func ValidateProducerLock(fd int, requestPath string, cleanup bool) error {
 	unix.CloseOnExec(fd)
 	return nil
 }
+
+// previousBootResources reads the run's saved resources from an earlier boot.
 func (r *Runtime) previousBootResources(out string, req Object, profile Profile) (Object, error) {
 	resources, e := r.ReadResources(out, req)
 	if e != nil {
@@ -72,6 +80,8 @@ func (r *Runtime) previousBootResources(out string, req Object, profile Profile)
 	}
 	return resources, nil
 }
+
+// RecoveryLock obtains the lock needed for recovery.
 func (r *Runtime) RecoveryLock(out string, req Object, profile Profile) (*os.File, error) {
 	if missing(filepath.Join(filepath.Dir(out), "launch-intent.json")) {
 		return nil, nil
@@ -82,6 +92,7 @@ func (r *Runtime) RecoveryLock(out string, req Object, profile Profile) (*os.Fil
 		return nil, e
 	}
 	f := os.NewFile(uintptr(fd), "producer-lock")
+	// Close the recovery lock on failure.
 	fail := func(e error) (*os.File, error) { f.Close(); return nil, e }
 	until := time.Now().Add(34 * time.Second)
 	for {
@@ -126,6 +137,8 @@ func (r *Runtime) RecoveryLock(out string, req Object, profile Profile) (*os.Fil
 	}
 	return f, nil
 }
+
+// RunnerLock opens and locks the runner's lock file.
 func RunnerLock(out string, wait ...bool) (*os.File, error) {
 	fd, e := unix.Open(filepath.Join(out, "runner.lock"), unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if e != nil {
@@ -151,6 +164,8 @@ func RunnerLock(out string, wait ...bool) (*os.File, error) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// ResourceIntent records the resources planned for a run.
 func (r *Runtime) ResourceIntent(out string, req Object, profile Profile) (Object, error) {
 	if profile != ScanProfile && profile != UpdateProfile {
 		return nil, Error("NATIVE_PROFILE_INVALID")
@@ -169,6 +184,8 @@ func (r *Runtime) ResourceIntent(out string, req Object, profile Profile) (Objec
 	_, e = WriteNew(filepath.Join(out, "resource-intent.json"), value)
 	return value, e
 }
+
+// ReadResources reads resource records bound to the request.
 func (r *Runtime) ReadResources(out string, req Object) (Object, error) {
 	v, _, e := Read(filepath.Join(out, "resource-intent.json"), RequestLimit)
 	if e != nil {
@@ -191,6 +208,7 @@ type Slot struct {
 	Identity unix.Stat_t
 }
 
+// RecoverySlot obtains the shared slot for recovery.
 func (r *Runtime) RecoverySlot() (*os.File, error) {
 	if e := os.MkdirAll(r.State, 0700); e != nil {
 		return nil, e
@@ -214,6 +232,7 @@ func (r *Runtime) RecoverySlot() (*os.File, error) {
 	return f, nil
 }
 
+// Close closes the slot's lock file.
 func (s *Slot) Close() error {
 	if s == nil || s.File == nil {
 		return nil
@@ -222,6 +241,8 @@ func (s *Slot) Close() error {
 	s.File = nil
 	return e
 }
+
+// AcquireSlot acquires and records the VM slot for the request.
 func (r *Runtime) AcquireSlot(out string, req, resources Object) (*Slot, error) {
 	if e := os.MkdirAll(r.State, 0700); e != nil {
 		return nil, e
@@ -234,6 +255,7 @@ func (r *Runtime) AcquireSlot(out string, req, resources Object) (*Slot, error) 
 		return nil, e
 	}
 	f := os.NewFile(uintptr(fd), "vm-slot")
+	// Release the slot descriptor if acquisition fails.
 	fail := func(e error) (*Slot, error) { f.Close(); return nil, e }
 	if e = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); e != nil {
 		return fail(e)
@@ -265,6 +287,8 @@ func (r *Runtime) AcquireSlot(out string, req, resources Object) (*Slot, error) 
 	}
 	return &Slot{File: f, Intent: intent, Identity: info}, nil
 }
+
+// CreateRun creates the run directory for the reserved resources.
 func CreateRun(resources Object) (string, error) {
 	run := Str(resources, "run_directory")
 	if !runPattern.MatchString(run) {
@@ -275,6 +299,8 @@ func CreateRun(resources Object) (string, error) {
 	}
 	return run, SyncDirectory(filepath.Dir(run))
 }
+
+// CaptureSlot records the slot's identity and owner.
 func CaptureSlot(out string, slot *Slot, req Object) error {
 	v, b, e := Read(slot.Intent, ControlLimit)
 	if e != nil {
@@ -290,6 +316,8 @@ func CaptureSlot(out string, slot *Slot, req Object) error {
 	_, e = WriteOnce(filepath.Join(out, "slot-owner.json"), Merge(Binding(req), Object{"device": uint64(s.Dev), "inode": s.Ino, "sha256": HashBytes(b), "output_directory": out}))
 	return e
 }
+
+// ReleaseSlot verifies and releases the VM slot.
 func (r *Runtime) ReleaseSlot(out string, req Object, profile Profile) error {
 	owner, _, e := Read(filepath.Join(out, "slot-owner.json"), ControlLimit)
 	if e != nil {

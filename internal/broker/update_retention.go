@@ -1,3 +1,4 @@
+// Broker scheduling of definition and update artifact retention.
 package broker
 
 import (
@@ -8,6 +9,7 @@ import (
 	updatecontrol "filegate.local/filegate/internal/update"
 )
 
+// updateRetention cleans eligible update artifacts under the broker's maintenance budget.
 func (b *Broker) updateRetention(ctx context.Context, cutoff time.Time, resumeOnly bool) (updatecontrol.RetentionResult, error) {
 	var result updatecontrol.RetentionResult
 	if b.updates == nil || !b.updates.initialized {
@@ -19,23 +21,12 @@ func (b *Broker) updateRetention(ctx context.Context, cutoff time.Time, resumeOn
 		"SELECT DISTINCT s.update_id FROM release_authorizations a JOIN releases r ON r.id=a.release_id JOIN scan_definition_snapshots s ON s.attempt_id=a.attempt_id WHERE r.state NOT IN ('COMMITTED','ABORTED','PUBLISHED_UNVERIFIED') OR r.finalized_at=0",
 	}
 	for _, query := range queries {
-		rows, err := b.db.QueryContext(ctx, query)
+		ids, err := b.queryIDs(ctx, query)
 		if err != nil {
-			return result, storageError()
+			return result, err
 		}
-		for rows.Next() {
-			var id string
-			if err = rows.Scan(&id); err != nil {
-				break
-			}
+		for _, id := range ids {
 			protected[id] = true
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return result, storageError()
 		}
 	}
 	var missing int
@@ -43,23 +34,12 @@ func (b *Broker) updateRetention(ctx context.Context, cutoff time.Time, resumeOn
 		return result, storageError()
 	}
 	if missing != 0 {
-		rows, err := b.db.QueryContext(ctx, "SELECT update_id FROM update_adoptions")
+		ids, err := b.queryIDs(ctx, "SELECT update_id FROM update_adoptions")
 		if err != nil {
-			return result, storageError()
+			return result, err
 		}
-		for rows.Next() {
-			var id string
-			if err = rows.Scan(&id); err != nil {
-				break
-			}
+		for _, id := range ids {
 			protected[id] = true
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		rows.Close()
-		if err != nil {
-			return result, storageError()
 		}
 	}
 	// New retention work is admitted in each writing transaction; owed startup completion (resumeOnly) is not.

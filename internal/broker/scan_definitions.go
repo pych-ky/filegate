@@ -1,3 +1,4 @@
+// Binding scan attempts to the adopted antivirus definitions.
 package broker
 
 import (
@@ -10,6 +11,7 @@ import (
 	updatecontrol "filegate.local/filegate/internal/update"
 )
 
+// scanDefinition selects the definition set and records its binding for a scan.
 func (b *Broker) scanDefinition() (*updatecontrol.ScanDefinition, error) {
 	if b.updates == nil || !b.updates.enabled {
 		return nil, nil
@@ -29,6 +31,7 @@ func (b *Broker) scanDefinition() (*updatecontrol.ScanDefinition, error) {
 	return &definition, nil
 }
 
+// readScanDefinition reads the definition binding stored with an attempt.
 func (b *Broker) readScanDefinition(attemptID string) (*updatecontrol.ScanDefinition, error) {
 	var body []byte
 	var updateID string
@@ -45,6 +48,7 @@ func (b *Broker) readScanDefinition(attemptID string) (*updatecontrol.ScanDefini
 	return &definition, nil
 }
 
+// definitionBinding returns the binding used by the scan's antivirus report.
 func (r *scanRun) definitionBinding() *av.Binding {
 	if r.definition == nil {
 		return nil
@@ -62,6 +66,7 @@ func (b *Broker) freshScanDefinition(control updatecontrol.Control, admit func(*
 	return currentDefinitionAvailable(err)
 }
 
+// currentDefinitionAvailable checks whether a usable current definition exists.
 func currentDefinitionAvailable(err error) (bool, error) {
 	if errors.Is(err, updatecontrol.Error("REVALIDATION_REQUIRED")) || errors.Is(err, updatecontrol.Error("DEFINITION_CACHE_MISSING")) {
 		return false, nil

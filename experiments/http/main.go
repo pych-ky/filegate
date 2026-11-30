@@ -1,3 +1,4 @@
+// Compare local HTTP acquisition fixtures with their expected results.
 package main
 
 import (
@@ -72,6 +73,7 @@ type headerGuard struct {
 	headersDone bool
 }
 
+// Read returns response data after the fixture framing checks.
 func (g *headerGuard) Read(p []byte) (int, error) {
 	if g.pending != nil && g.pending.Len() > 0 {
 		return g.pending.Read(p)
@@ -110,6 +112,7 @@ func (g *headerGuard) Read(p []byte) (int, error) {
 	return g.pending.Read(p)
 }
 
+// inspectHeader checks a fixture response header against the framing rules.
 func inspectHeader(raw []byte) error {
 	lines := strings.Split(string(raw), "\r\n")
 	status := strings.SplitN(lines[0], " ", 3)
@@ -139,10 +142,12 @@ func inspectHeader(raw []byte) error {
 	return nil
 }
 
+// transport constructs a TLS transport for the selected fixture checks.
 func transport(tlsConfig *tls.Config, guarded bool) *http.Transport {
 	t := &http.Transport{TLSClientConfig: tlsConfig.Clone(), DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: maxHeaderBytes}
 	t.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	if guarded {
+		// Open the verified TLS connection used by this fixture transport.
 		t.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			d := tls.Dialer{Config: t.TLSClientConfig}
 			conn, err := d.DialContext(ctx, network, addr)
@@ -155,6 +160,7 @@ func transport(tlsConfig *tls.Config, guarded bool) *http.Transport {
 	return t
 }
 
+// fetch records the response and body outcome for one fixture request.
 func fetch(client *http.Client, url string, enforce bool) observed {
 	o := observed{cl: -1}
 	request, err := http.NewRequest(http.MethodGet, url, nil)
@@ -204,6 +210,7 @@ func fetch(client *http.Client, url string, enforce bool) observed {
 	return o
 }
 
+// rawServer serves a prepared fixture response on a local listener.
 func rawServer(config *tls.Config, wire string) (string, <-chan bool, func(), error) {
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", config)
 	if err != nil {
@@ -211,6 +218,7 @@ func rawServer(config *tls.Config, wire string) (string, <-chan bool, func(), er
 	}
 	identity := make(chan bool, 1)
 	done := make(chan struct{})
+	// Serve the prepared response and record the request observation.
 	go func() {
 		defer close(done)
 		conn, err := listener.Accept()
@@ -228,9 +236,11 @@ func rawServer(config *tls.Config, wire string) (string, <-chan bool, func(), er
 		identity <- request.Header.Get("Accept-Encoding") == "identity" && request.Header.Get("Range") == ""
 		_, _ = io.WriteString(conn, wire)
 	}()
+	// Close the fixture listener and wait for its worker to finish.
 	return "https://" + listener.Addr().String() + "/fixture", identity, func() { _ = listener.Close(); <-done }, nil
 }
 
+// makeResult records the observed outcome and compares it with the fixture expectation.
 func makeResult(id, expected, fixturePath string, o observed, identity bool) result {
 	r := result{ID: id, Protocol: o.proto, Fixture: fixturePath, Expected: expected, Actual: o.actual, Passed: expected == o.actual && identity, Status: o.status, Bytes: o.bytes, ContentLength: o.cl, ContentLengthHeader: o.clHeader, TransferEncoding: o.te, RequestIdentity: identity}
 	if o.err != nil {
@@ -254,6 +264,7 @@ func makeResult(id, expected, fixturePath string, o observed, identity bool) res
 	return r
 }
 
+// shaFile returns a SHA-256 digest for a recorded source or binary.
 func shaFile(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -263,12 +274,14 @@ func shaFile(path string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// mustWrite saves a private experiment artifact.
 func mustWrite(path string, content []byte) {
 	if err := os.WriteFile(path, content, 0600); err != nil {
 		panic(err)
 	}
 }
 
+// main runs the local HTTP checks and writes the experiment report.
 func main() {
 	out := flag.String("out", "artifacts/local", "new local artifact directory")
 	flag.Parse()
@@ -344,6 +357,7 @@ func main() {
 	t.CloseIdleConnections()
 	for _, mode := range []string{"normal", "reset", "short_length"} {
 		h2identity := make(chan bool, 1)
+		// Serve the configured HTTP/2 fixture case and record its request observation.
 		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			h2identity <- request.Header.Get("Accept-Encoding") == "identity" && request.Header.Get("Range") == ""
 			if mode == "short_length" {

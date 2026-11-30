@@ -1,8 +1,8 @@
+// Package api exposes FileGate's versioned broker API over the local service socket.
 package api
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -21,44 +19,12 @@ import (
 )
 
 const (
-	Host             = "filegate"
-	MetadataHeader   = "FileGate-Metadata"
-	maxJSONBytes     = 64 << 10
-	maxMetadataBytes = 8 << 10
+	Host         = "filegate"
+	maxJSONBytes = 64 << 10
 )
 
 type handler struct {
 	broker *broker.Broker
-}
-
-type uploadBody struct {
-	io.ReadCloser
-	controller *http.ResponseController
-	complete   atomic.Bool
-	closeOnce  sync.Once
-	closeErr   error
-}
-
-func (body *uploadBody) Read(buffer []byte) (int, error) {
-	n, err := body.ReadCloser.Read(buffer)
-	if err == io.EOF {
-		body.complete.Store(true)
-	}
-	return n, err
-}
-
-func (body *uploadBody) Close() error {
-	body.closeOnce.Do(func() {
-		// キャンセル時にBody.Closeが停止中のReadを待ち続けることを防ぐ。
-		if !body.complete.Load() {
-			body.closeErr = body.controller.SetReadDeadline(time.Now())
-		}
-		closeErr := body.ReadCloser.Close()
-		if body.closeErr == nil {
-			body.closeErr = closeErr
-		}
-	})
-	return body.closeErr
 }
 
 type errorResponse struct {
@@ -71,10 +37,12 @@ type errorValue struct {
 	Receipt any    `json:"receipt,omitempty"`
 }
 
+// New wraps a broker in the local HTTP API.
 func New(b *broker.Broker) http.Handler {
 	return &handler{broker: b}
 }
 
+// ServeHTTP validates the local request envelope before dispatching to a versioned route.
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -144,52 +112,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) submitURL(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, http.MethodPost) {
-		return
-	}
-	var request broker.Request
-	if !jsonRequest(w, r, &request) {
-		return
-	}
-	keys := r.Header.Values("Idempotency-Key")
-	if len(keys) != 1 || keys[0] == "" || (request.IdempotencyKey != "" && request.IdempotencyKey != keys[0]) {
-		writeError(w, http.StatusBadRequest, "INVALID_IDEMPOTENCY_KEY", nil)
-		return
-	}
-	if request.SourceKind != "" && request.SourceKind != "url" {
-		writeError(w, http.StatusBadRequest, "UNSUPPORTED_INTAKE", nil)
-		return
-	}
-	request.IdempotencyKey = keys[0]
-	request.SourceKind = "url"
-	receipt, err := h.broker.Submit(r.Context(), request, nil)
-	if !brokerError(w, err) {
-		writeJSON(w, receipt.HTTPStatus, receipt)
-	}
-}
-
+// jobs lists jobs by cursor and state or accepts a local file request.
 func (h *handler) jobs(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(r.URL.RawQuery) > 1024 {
+		query, limit, ok := listQuery(r.URL.RawQuery, true)
+		if !ok {
 			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", nil)
 			return
-		}
-		for key, values := range query {
-			if (key != "cursor" && key != "limit" && key != "state") || len(values) != 1 || values[0] == "" {
-				writeError(w, http.StatusBadRequest, "INVALID_REQUEST", nil)
-				return
-			}
-		}
-		limit := 100
-		if value := query.Get("limit"); value != "" {
-			limit, err = strconv.Atoi(value)
-			if err != nil || limit < 1 || limit > 100 {
-				writeError(w, http.StatusBadRequest, "INVALID_REQUEST", nil)
-				return
-			}
 		}
 		page, err := h.broker.ListStatePage(r.Context(), query.Get("state"), query.Get("cursor"), limit)
 		if brokerError(w, err) {
@@ -205,45 +135,35 @@ func (h *handler) jobs(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "UNSUPPORTED_INTAKE", nil)
 			return
 		}
-		receipt, err := h.broker.Submit(r.Context(), request, nil)
-		if !brokerError(w, err) {
-			writeJSON(w, receipt.HTTPStatus, receipt)
-		}
+		h.submit(w, r, request, nil)
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", nil)
 	}
 }
 
-func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
-	if !method(w, r, http.MethodPost) || !contentType(w, r, "application/octet-stream") {
-		return
+// listQuery validates pagination and allows the state filter only on the job list.
+func listQuery(raw string, allowState bool) (url.Values, int, bool) {
+	query, err := url.ParseQuery(raw)
+	if err != nil || len(raw) > 1024 {
+		return nil, 0, false
 	}
-	metadata := r.Header.Values(MetadataHeader)
-	if len(metadata) != 1 || len(metadata[0]) == 0 || len(metadata[0]) > maxMetadataBytes {
-		writeError(w, http.StatusBadRequest, "INVALID_METADATA", nil)
-		return
+	for key, values := range query {
+		if (key != "cursor" && key != "limit" && !(allowState && key == "state")) || len(values) != 1 || values[0] == "" {
+			return nil, 0, false
+		}
 	}
-	body, err := base64.RawURLEncoding.Strict().DecodeString(metadata[0])
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_METADATA", nil)
-		return
+	limit := 100
+	if value := query.Get("limit"); value != "" {
+		limit, err = strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > 100 {
+			return nil, 0, false
+		}
 	}
-	var request broker.Request
-	if err := decodeJSON(bytes.NewReader(body), &request); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_METADATA", nil)
-		return
-	}
-	if request.SourceKind != "upload" {
-		writeError(w, http.StatusBadRequest, "UNSUPPORTED_INTAKE", nil)
-		return
-	}
-	receipt, err := h.broker.Submit(r.Context(), request, &uploadBody{ReadCloser: r.Body, controller: http.NewResponseController(w)})
-	if !brokerError(w, err) {
-		writeJSON(w, receipt.HTTPStatus, receipt)
-	}
+	return query, limit, true
 }
 
+// job dispatches requests for details, cancellation, rescans and release of one job.
 func (h *handler) job(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.URL.Path, "/v1/jobs/") {
 		writeError(w, http.StatusNotFound, "NOT_FOUND", nil)
@@ -288,6 +208,7 @@ func (h *handler) job(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// release accepts a release request through the route that takes the job ID in its JSON body.
 func (h *handler) release(w http.ResponseWriter, r *http.Request) {
 	if !method(w, r, http.MethodPost) {
 		return
@@ -310,6 +231,7 @@ func (h *handler) release(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// method rejects a request with the wrong HTTP method and supplies the Allow header.
 func method(w http.ResponseWriter, r *http.Request, expected string) bool {
 	if r.Method == expected {
 		return true
@@ -319,6 +241,7 @@ func method(w http.ResponseWriter, r *http.Request, expected string) bool {
 	return false
 }
 
+// contentType requires one Content-Type header matching the expected media type.
 func contentType(w http.ResponseWriter, r *http.Request, expected string) bool {
 	values := r.Header.Values("Content-Type")
 	if len(values) == 1 {
@@ -331,11 +254,16 @@ func contentType(w http.ResponseWriter, r *http.Request, expected string) bool {
 	return false
 }
 
+// jsonRequest reads and validates a bounded JSON request body.
 func jsonRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	if !contentType(w, r, "application/json") {
 		return false
 	}
-	if err := decodeJSON(http.MaxBytesReader(w, r.Body, maxJSONBytes), value); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBytes))
+	if err == nil {
+		err = DecodeObject(body, value)
+	}
+	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
 			writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", nil)
@@ -347,11 +275,8 @@ func jsonRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	return true
 }
 
-func decodeJSON(reader io.Reader, value any) error {
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		return err
-	}
+// DecodeObject decodes a single UTF-8 object and rejects unknown fields or trailing data.
+func DecodeObject(body []byte, value any) error {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || body[0] != '{' || !utf8.Valid(body) {
 		return errors.New("INVALID_JSON_OBJECT")
@@ -371,6 +296,7 @@ func decodeJSON(reader io.Reader, value any) error {
 	return nil
 }
 
+// emptyRequest accepts a bodyless request or an empty JSON object.
 func emptyRequest(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
 		return true
@@ -379,29 +305,33 @@ func emptyRequest(w http.ResponseWriter, r *http.Request) bool {
 	return jsonRequest(w, r, &empty)
 }
 
+// brokerError maps broker failures to HTTP errors and includes the corresponding receipt when available.
 func brokerError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
 	}
 	var failure *broker.Error
-	if errors.As(err, &failure) {
-		if failure.ReleaseReceipt != nil {
-			writeError(w, failure.Status, failure.Code, failure.ReleaseReceipt)
-		} else if failure.Receipt != nil {
-			writeError(w, failure.Status, failure.Code, failure.Receipt)
-		} else {
-			writeError(w, failure.Status, failure.Code, nil)
-		}
-	} else {
+	if !errors.As(err, &failure) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", nil)
+		return true
 	}
+	var receipt any
+	switch {
+	case failure.ReleaseReceipt != nil:
+		receipt = failure.ReleaseReceipt
+	case failure.Receipt != nil:
+		receipt = failure.Receipt
+	}
+	writeError(w, failure.Status, failure.Code, receipt)
 	return true
 }
 
+// writeError sends the versioned API error response.
 func writeError(w http.ResponseWriter, status int, code string, receipt any) {
 	writeJSON(w, status, errorResponse{"4", errorValue{code, receipt}})
 }
 
+// writeJSON sends a JSON response with the given HTTP status.
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

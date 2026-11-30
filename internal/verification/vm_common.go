@@ -1,9 +1,11 @@
+// Share VM verification setup, observations, and evidence recording.
 package verification
 
 import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,7 @@ type vmSuite struct {
 	runner      Object
 }
 
+// newVMSuite validates the VM inputs and initialize the test suite.
 func newVMSuite(h *Harness) *vmSuite {
 	for _, entry := range []struct {
 		path  *string
@@ -46,9 +49,13 @@ func newVMSuite(h *Harness) *vmSuite {
 	Write(filepath.Join(h.Out, "vm-build.json"), Read(filepath.Join(h.Workspace, "experiments/vm/evidence/build.json")))
 	return &vmSuite{h: h}
 }
+
+// start starts the broker with the verified VM runtime.
 func (s *vmSuite) start() Object {
 	return s.h.Start("--vm-runner", s.h.Runner, "--vm-workspace", s.h.Workspace, "--vm-proof", s.h.Proof)
 }
+
+// vmWaitFile waits for a VM verification artifact to appear.
 func vmWaitFile(h *Harness, path string, timeout time.Duration) Object {
 	end := time.Now().Add(timeout)
 	next := time.Now().Add(10 * time.Second)
@@ -69,6 +76,8 @@ func vmWaitFile(h *Harness, path string, timeout time.Duration) Object {
 	h.Check("runtime_artifact_timeout_"+filepath.Base(path), false)
 	return nil
 }
+
+// vmWaitJob waits for a VM job to enter the requested state.
 func vmWaitJob(h *Harness, id string, timeout time.Duration) Object {
 	end := time.Now().Add(timeout)
 	for time.Now().Before(end) {
@@ -83,6 +92,8 @@ func vmWaitJob(h *Harness, id string, timeout time.Duration) Object {
 	h.Check("runtime_job_timeout", false)
 	return nil
 }
+
+// vmWaitCLI observes job completion with the ordinary wait command.
 func vmWaitCLI(h *Harness, id string) (int, Object) {
 	args := []string{h.Binary, "--data-dir", h.Data, "wait", id, "--require-pass", "--timeout", "330"}
 	result := Execute(h.Root, args, nil, 345*time.Second)
@@ -91,6 +102,8 @@ func vmWaitCLI(h *Harness, id string) (int, Object) {
 	h.Check("wait_response", len(result.Stderr) == 0 && len(result.Stdout) > 0)
 	return result.ExitCode, Decode(result.Stdout)
 }
+
+// vmRows reads SQLite rows as named values.
 func vmRows(h *Harness, query string, args ...any) []Object {
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(h.Data, "state.sqlite")+"?mode=ro")
 	Must(err)
@@ -128,11 +141,15 @@ func vmRows(h *Harness, query string, args ...any) []Object {
 	Must(rows.Err())
 	return result
 }
+
+// vmScalar requires a state query to return exactly one value.
 func vmScalar(h *Harness, query string, args ...any) int64 {
 	rows := h.Query(query, args...)
 	h.Check("scalar_query", len(rows) == 1 && len(rows[0]) == 1)
 	return Int(Object{"value": rows[0][0]}, "value")
 }
+
+// database records the job's VM state and associated resources.
 func (s *vmSuite) database(job Object) Object {
 	h := s.h
 	attempt := vmRows(h, "SELECT * FROM attempts WHERE id=?", Str(job, "attempt_id"))
@@ -140,6 +157,8 @@ func (s *vmSuite) database(job Object) Object {
 	h.Check("attempt_runtime_rows", len(attempt) == 1 && len(runtime) == 1)
 	return Object{"attempt": attempt[0], "runtime": runtime[0], "rejection_evidence": vmRows(h, "SELECT * FROM rejection_evidence WHERE attempt_id=?", Str(job, "attempt_id")), "remaining_pins": vmScalar(h, "SELECT count(*) FROM resource_pins WHERE owner_id=?", Str(job, "attempt_id")), "remaining_queue": vmScalar(h, "SELECT count(*) FROM scan_queue WHERE job_id=?", Str(job, "job_id"))}
 }
+
+// submit submits a corpus case and verify its intake receipt.
 func (s *vmSuite) submit(test Object, key string) (Object, string) {
 	h := s.h
 	name := Str(test, "name")
@@ -149,15 +168,15 @@ func (s *vmSuite) submit(test Object, key string) (Object, string) {
 	s.directories = append(s.directories, directory)
 	return receipt, directory
 }
+
+// vmSubmit submits a VM fixture using a separate metadata descriptor.
 func vmSubmit(h *Harness, source string, metadata Object) (int, Object) {
 	file, err := os.CreateTemp(h.Out, "vm-metadata-")
 	Must(err)
 	defer os.Remove(file.Name())
 	defer file.Close()
 	value := Object{"source": source}
-	for k, v := range metadata {
-		value[k] = v
-	}
+	maps.Copy(value, metadata)
 	_, err = file.Write(Encoded(value))
 	Must(err)
 	_, err = file.Seek(0, 0)
@@ -167,9 +186,13 @@ func vmSubmit(h *Harness, source string, metadata Object) (int, Object) {
 	h.Commands = append(h.Commands, Object{"operation": "submit-file", "exit_code": result.ExitCode})
 	return result.ExitCode, Decode(result.Stdout)
 }
+
+// vmIdentityKey encodes the fixture process ID and start time as a comparison key.
 func vmIdentityKey(identity Object) string {
 	return string(Encoded([]any{Get(identity, "pid"), Get(identity, "start_abstime")}))
 }
+
+// stopped reads the runtime evidence after the fixture stopped.
 func (s *vmSuite) stopped(directory string) (Object, Object) {
 	h := s.h
 	out := filepath.Join(directory, "output")
@@ -200,6 +223,8 @@ func (s *vmSuite) stopped(directory string) (Object, Object) {
 	h.Check(filepath.Base(directory)+"_raw_and_slot_reclaimed", Bool(summary, "raw_reclaimed") && Bool(summary, "vm_slot_finalized") && Int(summary, "reservation_charge_bytes") == 0 && Get(summary, "job_id") == Get(request, "job_id") && Get(summary, "attempt_id") == Get(request, "attempt_id") && Str(summary, "native_evidence", "sha256") == FileDigest(filepath.Join(out, "watchdog/results.json")) && !Exists(filepath.Join(Str(preparation, "run_directory"), "work.raw")))
 	return summary, native
 }
+
+// persist persists the recorded results for the VM case.
 func (s *vmSuite) persist(name string, receipt, job Object, directory string, reportRequired bool) Object {
 	h := s.h
 	summary, _ := s.stopped(directory)
@@ -249,6 +274,8 @@ func (s *vmSuite) persist(name string, receipt, job Object, directory string, re
 	h.Record["cases"] = s.cases
 	return database
 }
+
+// finish stops the VM suite and record its final state.
 func (s *vmSuite) finish() {
 	h := s.h
 	h.Stop(false)
@@ -261,6 +288,8 @@ func (s *vmSuite) finish() {
 	h.Record["all_runtime_cleanup_confirmed"] = true
 	h.Check("runtime_cleanup_complete", true)
 }
+
+// vmCorpus locates and unpack the verified fixture corpus.
 func vmCorpus(h *Harness) string {
 	archive := filepath.Join(h.Workspace, "experiments/vm/.build/contracts-fixtures.tar.gz")
 	if h.Workspace == "" {
@@ -275,6 +304,8 @@ func vmCorpus(h *Harness) string {
 	h.Record["corpus_manifest_sha256"] = FileDigest(manifest)
 	return destination
 }
+
+// vmCorpusCases reads the selected fixture cases from the corpus.
 func vmCorpusCases(h *Harness, root, collection string, names []string) []Object {
 	manifest := "fixture-manifest.json"
 	if collection == "ooxml" {
@@ -314,6 +345,8 @@ func vmCorpusCases(h *Harness, root, collection string, names []string) []Object
 	}
 	return result
 }
+
+// vmRunnerObserver builds an isolated broker that records runner outcomes.
 func vmRunnerObserver(h *Harness) {
 	path := filepath.Join(h.Root, "internal/broker/runtime.go")
 	marker := "\tsummary, e := readRuntimeSummary(run)\n"
@@ -324,11 +357,15 @@ func vmRunnerObserver(h *Harness) {
 	BuildOverlay(h, "runner-exit", binary, map[string]string{path: ReplaceOnce(string(Read(path)), marker, insert+marker)})
 	h.Binary = binary
 }
+
+// vmAssertRunnerExit requires a successful recorded runner exit for a job.
 func vmAssertRunnerExit(h *Harness, job Object) {
 	path := filepath.Join(h.Out, "runner-exits", Str(job, "attempt_id")+".json")
 	value := ReadJSON(path)
 	h.Check("runner_normal_exit_"+Str(job, "attempt_id"), Equal(value, Object{"schema": 1, "job_id": job["job_id"], "attempt_id": job["attempt_id"], "finished_event": true, "exit_code": 0, "exit_success": true}) && len(List(job, "execution_errors")) == 0)
 }
+
+// vmEntryInput describes a fixture input with its type, size, and digest.
 func vmEntryInput(name, kind string, body []byte) Object {
 	return Object{"id": strings.TrimSuffix(name, filepath.Ext(name)), "name": name, "kind": kind, "sha256": Digest(body), "bytes": len(body)}
 }

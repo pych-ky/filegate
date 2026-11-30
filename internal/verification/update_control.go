@@ -1,3 +1,4 @@
+// Verify update control with simulated time and driver replies.
 package verification
 
 import (
@@ -20,10 +21,15 @@ type controlSuite struct {
 	serial int
 }
 
+// init registers the update control suite.
 func init() { Register("update-control", runUpdateControl) }
+
+// check records a comparison of an observed and expected update value.
 func (s *controlSuite) check(name string, actual, expected any) {
 	s.h.Checks = append(s.h.Checks, Object{"name": name, "actual": actual, "expected": expected, "passed": Equal(actual, expected)})
 }
+
+// invoke invokes the update driver with a fixture request and record its reply.
 func (s *controlSuite) invoke(name, operation string, extra Object) Object {
 	request := Object{"op": operation, "clock": Object{"boot": fixtureBoot, "utc": fixtureUTC, "continuous_ns": int64(100000000000)}}
 	if clock := Map(extra, "clock"); clock != nil {
@@ -49,6 +55,8 @@ func (s *controlSuite) invoke(name, operation string, extra Object) Object {
 	WriteJSON(filepath.Join(s.h.Out, "steps", fmt.Sprintf("%04d.json", s.serial)), Object{"input_utf8": string(data), "exit_code": result.ExitCode, "stdout_sha256": Digest(result.Stdout), "stderr_bytes": len(result.Stderr), "actual": actual})
 	return actual
 }
+
+// elapsed builds request options with simulated elapsed time.
 func elapsed(seconds int64, extra Object) Object {
 	value := Object{"clock": Object{"boot": fixtureBoot, "utc": fixtureUTC + seconds, "continuous_ns": (100 + seconds) * 1000000000}}
 	for key, item := range extra {
@@ -56,9 +64,13 @@ func elapsed(seconds int64, extra Object) Object {
 	}
 	return value
 }
+
+// fixtureClock builds the update driver's clock value.
 func fixtureClock(utc, continuous int64, boot string) Object {
 	return Object{"boot": boot, "utc": utc, "continuous_ns": continuous}
 }
+
+// fresh initializes the fixture's update store.
 func (s *controlSuite) fresh(name string) Object {
 	v := s.invoke(name, "initialize", Object{"library_sha256": fixtureLibrary})
 	if v["reason"] != nil || Map(v, "control", "snapshot") == nil {
@@ -67,6 +79,8 @@ func (s *controlSuite) fresh(name string) Object {
 	s.invoke(name, "start", Object{"update_id": "update_a"})
 	return Map(v, "control", "snapshot")
 }
+
+// finalReport builds a synthetic update driver completion report.
 func finalReport(snapshot Object, parameters Object) Object {
 	status, raw, wait, kind, date, guest := int64(429), "7200", int64(7200), "delta_seconds", "", fixtureUTC+10
 	if parameters != nil {
@@ -101,6 +115,8 @@ func finalReport(snapshot Object, parameters Object) Object {
 	}
 	return Object{"schema_version": 1, "update_id": "update_a", "base_generation": 0, "engine": "1.4.6", "adapter": "filegate-freshclam-1.4.6-v1", "final": true, "all_network_requests_finished": true, "control_complete": true, "control_snapshot": state, "reason_code": "UPDATE_COOLDOWN", "snapshot_sha256": Digest(Encoded(state)), "request_count": 1, "response_count": 1, "dat_save_attempts": 1, "dat_save_failures": 0, "response": Object{"http_status": status, "guest_utc": guest, "retry_after_kind": kind, "retry_after_raw": raw, "date_raw": date, "wait_seconds": wait}, "definitions": definitions, "all_required_origin_confirmations": false, "all_required_artifacts_verified": false, "fixture_only": true, "host_deadline_and_adoption_not_evaluated": true, "adapter_library_sha256": fixtureLibrary}
 }
+
+// runUpdateControl verifies the update control transitions with fixture stores.
 func runUpdateControl(h *Harness) {
 	Must(os.Mkdir(filepath.Join(h.Out, "steps"), 0700))
 	Must(os.Mkdir(filepath.Join(h.Out, "stores"), 0700))
@@ -115,6 +131,7 @@ func runUpdateControl(h *Harness) {
 	h.Record["network_requests"] = 0
 	h.Record["not_proven"] = []string{"real update VM 600 seconds", "real OS restart/sleep", "candidate verification/adoption", "broker update waiter E2E"}
 	s := controlSuite{h: h}
+	// Retain the execution steps even if a check fails.
 	defer func() { h.Record["steps"] = s.serial }()
 	seed := s.fresh("coalesce")
 	joined := s.invoke("coalesce", "start", Object{"update_id": "update_b"})

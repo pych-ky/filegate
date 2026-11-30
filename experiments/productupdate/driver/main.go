@@ -1,3 +1,4 @@
+// Run or recover an update fixture in an isolated state directory.
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// run verifies the fixture scope and reports the retained update state.
 func run() error {
 	state := flag.String("state", "", "separate fixture state directory")
 	manifest := flag.String("manifest", "", "fixed NIC-free runtime manifest")
@@ -156,6 +158,7 @@ func run() error {
 	return operationErr
 }
 
+// main reports fixture execution failures to the caller.
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -1,3 +1,4 @@
+// Fixture exchange with the update adapter.
 package fixtures
 
 import (
@@ -34,6 +35,7 @@ var freshclamCases = []freshclamCase{
 	{"success-then-429-truncated", 429, "3600", false, 2},
 }
 
+// hostExchange exchanges fixture messages with the host.
 func hostExchange(reader *bufio.Reader, output io.Writer, value any) (map[string]any, error) {
 	body, err := json.Marshal(value)
 	if err != nil || len(body) > 1<<20 {
@@ -50,6 +52,7 @@ func hostExchange(reader *bufio.Reader, output io.Writer, value any) (map[string
 	return result, nil
 }
 
+// adapter invokes the adapter for the fixture.
 func adapter(library, database, temporary string, request map[string]any) (map[string]any, error) {
 	body, err := json.Marshal(request)
 	if err != nil || len(body) > 4096 {
@@ -64,11 +67,13 @@ func adapter(library, database, temporary string, request map[string]any) (map[s
 	return result, nil
 }
 
+// snapshot reads an object from the fixture response.
 func snapshot(value any) map[string]any {
 	result, _ := value.(map[string]any)
 	return result
 }
 
+// Freshclam runs the FreshClam fixture and records the outcome.
 func Freshclam(library, work, output, mode string, input io.Reader, channel io.Writer) error {
 	if !guest() || mode != "" && mode != "first" && mode != "restore" {
 		return invalid
@@ -104,8 +109,10 @@ func Freshclam(library, work, output, mode string, input io.Reader, channel io.W
 		}
 		var mutex sync.Mutex
 		var requests []string
+		// Read the fixture request count under the lock.
 		count := func() int { mutex.Lock(); defer mutex.Unlock(); return len(requests) }
 		server := &http.Server{ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
+		// Record a request and serve its fixture response.
 		server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mutex.Lock()
 			requests = append(requests, r.URL.RequestURI())
@@ -137,6 +144,7 @@ func Freshclam(library, work, output, mode string, input io.Reader, channel io.W
 			_, _ = w.Write(body)
 		})
 		served := make(chan error, 1)
+		// Serve fixture requests in the background.
 		go func() { served <- server.Serve(listener) }()
 		initial := map[string]any{"schema_version": 1, "engine": control.Engine, "adapter": control.Adapter,
 			"uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "retry_after_utc": 0, "max_retry_after_utc": 0, "last_ray": ""}

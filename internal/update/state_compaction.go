@@ -1,3 +1,4 @@
+// Offline compaction and integrity checks for the management database.
 package update
 
 import (
@@ -117,6 +118,7 @@ func CompactState(directory string) (StateCompaction, error) {
 	// The dedicated connection goes back to the pool and the pool closes the SQLite connection before broker.lock is
 	// released on every exit.
 	closed := false
+	// Close the database connection and writer once, including on early returns.
 	closeState := func() error {
 		if closed {
 			return nil
@@ -250,6 +252,7 @@ func compactionCheck(tx *sql.Tx, result *StateCompaction) (string, error) {
 	return digest, nil
 }
 
+// compactionIntegrity runs the SQLite integrity and foreign-key checks.
 func compactionIntegrity(tx *sql.Tx) error {
 	results, err := sqlStrings(tx, "PRAGMA integrity_check")
 	if err != nil {
@@ -280,6 +283,7 @@ func compactionVacuum(ctx context.Context, conn *sql.Conn, directory string, lim
 	defer cancel()
 	done := make(chan struct{})
 	stopped := make(chan bool, 1)
+	// Request interruption when compaction exhausts its journal or disk budget.
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -368,6 +372,7 @@ func stateDigest(tx *sql.Tx) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// digestRows hashes a stable encoding of the queried database rows.
 func digestRows(h hash.Hash, tx *sql.Tx, query string, width int) error {
 	rows, err := tx.Query(query)
 	if err != nil {
@@ -406,6 +411,7 @@ func digestRows(h hash.Hash, tx *sql.Tx, query string, width int) error {
 	return rows.Close()
 }
 
+// sqlStrings reads the single-column results of a database query.
 func sqlStrings(tx *sql.Tx, query string, args ...any) ([]string, error) {
 	rows, err := tx.Query(query, args...)
 	if err != nil {
@@ -426,6 +432,7 @@ func sqlStrings(tx *sql.Tx, query string, args ...any) ([]string, error) {
 	return out, rows.Close()
 }
 
+// quoteIdentifier quotes an SQLite identifier without changing its spelling.
 func quoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }

@@ -1,3 +1,4 @@
+// macOS launcher for the local FileGate web UI.
 package main
 
 /*
@@ -6,6 +7,7 @@ package main
 #include <stdlib.h>
 #include <string.h>
 
+// Ask Launch Services to open the URL in Edge without switching focus.
 static int filegateOpenUI(const char *value) {
     CFArrayRef apps = LSCopyApplicationURLsForBundleIdentifier(CFSTR("com.microsoft.edgemac"), NULL);
     if (apps == NULL) return 0;

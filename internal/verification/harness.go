@@ -1,3 +1,4 @@
+// Provide shared execution and observation for FileGate verification suites.
 package verification
 
 import (
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -36,10 +38,12 @@ type Options struct {
 
 type Failure struct{ Name string }
 
+// Error returns the failed check name as the error text.
 func (e Failure) Error() string { return e.Name }
 
 var suites = map[string]func(*Harness){}
 
+// Register adds a verification suite under a unique name.
 func Register(name string, run func(*Harness)) {
 	if suites[name] != nil {
 		panic("DUPLICATE_SUITE")
@@ -62,6 +66,7 @@ type Harness struct {
 	StartTimeout, StopTimeout    time.Duration
 }
 
+// Decode decodes a single JSON object while retaining exact numbers.
 func Decode(body []byte) Object {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()
@@ -71,7 +76,11 @@ func Decode(body []byte) Object {
 	}
 	return value
 }
+
+// Encoded marshals a value to JSON and stop the check on an encoding error.
 func Encoded(value any) []byte { body, err := json.Marshal(value); Must(err); return body }
+
+// Get reads a value at nested object keys.
 func Get(value any, keys ...string) any {
 	for _, key := range keys {
 		m, ok := value.(map[string]any)
@@ -82,8 +91,14 @@ func Get(value any, keys ...string) any {
 	}
 	return value
 }
+
+// Str reads a nested string, or return the empty string.
 func Str(value any, keys ...string) string { text, _ := Get(value, keys...).(string); return text }
-func Bool(value any, keys ...string) bool  { return Get(value, keys...) == true }
+
+// Bool checks whether a nested value is the JSON boolean true.
+func Bool(value any, keys ...string) bool { return Get(value, keys...) == true }
+
+// Int reads a nested numeric value as an integer, or return -1 when unavailable.
 func Int(value any, keys ...string) int64 {
 	switch n := Get(value, keys...).(type) {
 	case int:
@@ -106,9 +121,17 @@ func Int(value any, keys ...string) int64 {
 	}
 	return -1
 }
+
+// Map reads a nested object.
 func Map(value any, keys ...string) Object { m, _ := Get(value, keys...).(map[string]any); return m }
+
+// List reads a nested array.
 func List(value any, keys ...string) []any { values, _ := Get(value, keys...).([]any); return values }
-func Equal(a, b any) bool                  { return bytes.Equal(Encoded(a), Encoded(b)) }
+
+// Equal compares the JSON encodings of two values.
+func Equal(a, b any) bool { return bytes.Equal(Encoded(a), Encoded(b)) }
+
+// Contains checks whether an array includes a JSON-equivalent element.
 func Contains(values any, expected any) bool {
 	v, _ := values.([]any)
 	for _, value := range v {
@@ -118,12 +141,18 @@ func Contains(values any, expected any) bool {
 	}
 	return false
 }
+
+// Must stops verification if an operation returned an error.
 func Must(err error) {
 	if err != nil {
 		panic(err)
 	}
 }
+
+// Digest returns the SHA-256 digest of a byte slice.
 func Digest(body []byte) string { sum := sha256.Sum256(body); return hex.EncodeToString(sum[:]) }
+
+// FileDigest streams a file and returns its SHA-256 digest.
 func FileDigest(path string) string {
 	f, err := os.Open(path)
 	Must(err)
@@ -133,43 +162,58 @@ func FileDigest(path string) string {
 	Must(err)
 	return hex.EncodeToString(h.Sum(nil))
 }
-func Read(path string) []byte     { body, err := os.ReadFile(path); Must(err); return body }
+
+// Read reads a fixture file and stop verification on failure.
+func Read(path string) []byte { body, err := os.ReadFile(path); Must(err); return body }
+
+// ReadJSON reads a fixture file as a JSON object.
 func ReadJSON(path string) Object { return Decode(Read(path)) }
+
+// Write writes a fixture file and create its parent directories with private permissions.
 func Write(path string, body []byte) {
 	Must(os.MkdirAll(filepath.Dir(path), 0700))
 	Must(os.WriteFile(path, body, 0600))
 }
+
+// WriteJSON writes an indented JSON artifact ending in a newline.
 func WriteJSON(path string, value any) {
 	body, err := json.MarshalIndent(value, "", "  ")
 	Must(err)
 	Write(path, append(body, '\n'))
 }
+
+// ErrorCode reads the error code from either supported response form.
 func ErrorCode(value Object) string {
 	if text, ok := value["error"].(string); ok {
 		return text
 	}
 	return Str(value, "error", "code")
 }
+
+// Exists treats a path as missing only when the lookup reports that it does not exist.
 func Exists(path string) bool { _, err := os.Lstat(path); return !os.IsNotExist(err) }
 
+// Check records a check and stop the suite if it failed.
 func (h *Harness) Check(name string, passed bool, details ...Object) {
 	row := Object{"name": name, "passed": passed}
 	for _, detail := range details {
-		for k, v := range detail {
-			row[k] = v
-		}
+		maps.Copy(row, detail)
 	}
 	h.Checks = append(h.Checks, row)
 	if !passed {
 		panic(Failure{name})
 	}
 }
+
+// Connect opens a deadline-bound connection to the test broker socket.
 func (h *Harness) Connect() net.Conn {
 	c, err := net.DialTimeout("unix", h.Socket, 3*time.Second)
 	Must(err)
 	Must(c.SetDeadline(time.Now().Add(3 * time.Second)))
 	return c
 }
+
+// Request sends a request to the test broker and record its JSON reply.
 func (h *Harness) Request(method, path string, value any, headers map[string]string, body []byte) (int, Object) {
 	if value != nil {
 		body = Encoded(value)
@@ -198,6 +242,8 @@ func (h *Harness) Request(method, path string, value any, headers map[string]str
 	h.Responses = append(h.Responses, raw)
 	return response.StatusCode, Decode(raw)
 }
+
+// UploadHeader opens an upload request without sending its body.
 func (h *Harness) UploadHeader(metadata Object, framing string, length int64) net.Conn {
 	c := h.Connect()
 	head := "POST /v1/uploads HTTP/1.1\r\nHost: filegate\r\nContent-Type: application/octet-stream\r\nFileGate-Metadata: " + base64.RawURLEncoding.EncodeToString(Encoded(metadata)) + "\r\n"
@@ -210,6 +256,8 @@ func (h *Harness) UploadHeader(metadata Object, framing string, length int64) ne
 	Must(err)
 	return c
 }
+
+// UnreadUpload reads the upload reply and check if the broker closed the connection.
 func (h *Harness) UnreadUpload(metadata Object, framing string) (int, Object, bool, time.Duration) {
 	started := time.Now()
 	c := h.UploadHeader(metadata, framing, 200000)
@@ -231,6 +279,7 @@ type Command struct {
 	Stdout, Stderr []byte
 }
 
+// Execute runs a command with a deadline and capture its output and exit code.
 func Execute(directory string, args []string, input []byte, timeout time.Duration, files ...*os.File) Command {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -255,6 +304,8 @@ func Execute(directory string, args []string, input []byte, timeout time.Duratio
 	}
 	return Command{args, code, stdout.Bytes(), stderr.Bytes()}
 }
+
+// command runs the FileGate CLI and record the operation and response.
 func (h *Harness) command(arguments []string, input []byte, files ...*os.File) (int, Object) {
 	args := append([]string{h.Binary, "--data-dir", h.Data}, arguments...)
 	result := Execute(h.Root, args, input, 10*time.Second, files...)
@@ -262,15 +313,19 @@ func (h *Harness) command(arguments []string, input []byte, files ...*os.File) (
 	h.Commands = append(h.Commands, Object{"operation": arguments[0], "exit_code": result.ExitCode})
 	return result.ExitCode, Decode(result.Stdout)
 }
+
+// CLI runs the FileGate CLI without standard input.
 func (h *Harness) CLI(arguments ...string) (int, Object) { return h.command(arguments, nil) }
+
+// CLIInput runs the FileGate CLI with the supplied standard input.
 func (h *Harness) CLIInput(input []byte, arguments ...string) (int, Object) {
 	return h.command(arguments, input)
 }
+
+// Submit submits a fixture and pass its metadata through a file descriptor.
 func (h *Harness) Submit(kind, source string, metadata Object, input []byte) (int, Object) {
 	copy := Object{"source": source}
-	for k, v := range metadata {
-		copy[k] = v
-	}
+	maps.Copy(copy, metadata)
 	file, err := os.CreateTemp(h.Out, "metadata-*.json")
 	Must(err)
 	defer os.Remove(file.Name())
@@ -280,12 +335,13 @@ func (h *Harness) Submit(kind, source string, metadata Object, input []byte) (in
 	_, err = file.Seek(0, 0)
 	Must(err)
 	code, value := h.command([]string{"submit", kind, "--metadata-fd", "3"}, input, file)
-	if len(h.Commands) > 0 {
-		h.Commands[len(h.Commands)-1]["source_kind"] = kind
-		h.Commands[len(h.Commands)-1]["metadata_transport"] = "fd"
-	}
+	command := h.Commands[len(h.Commands)-1]
+	command["source_kind"] = kind
+	command["metadata_transport"] = "fd"
 	return code, value
 }
+
+// MCP sends line-delimited MCP messages and index replies by request ID.
 func (h *Harness) MCP(messages []Object) (int, map[int64]Object) {
 	var input []byte
 	for _, message := range messages {
@@ -302,12 +358,18 @@ func (h *Harness) MCP(messages []Object) (int, map[int64]Object) {
 	}
 	return result.ExitCode, replies
 }
+
+// MCPInit builds the MCP initialization request and notification.
 func MCPInit() []Object {
 	return []Object{{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": Object{"protocolVersion": "2025-06-18", "capabilities": Object{}, "clientInfo": Object{"name": "filegate-e2e", "version": "1"}}}, {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 }
+
+// MCPCall builds an MCP tool invocation.
 func MCPCall(id int, name string, args Object) Object {
 	return Object{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": Object{"name": name, "arguments": args}}
 }
+
+// MCPValue decodes the first content item of the tool reply as a JSON object.
 func MCPValue(reply Object) Object {
 	contents := List(reply, "result", "content")
 	if len(contents) == 0 {
@@ -316,6 +378,7 @@ func MCPValue(reply Object) Object {
 	return Decode([]byte(Str(contents[0], "text")))
 }
 
+// Start starts the test broker and wait for a healthy response.
 func (h *Harness) Start(extra ...string) Object {
 	if h.Process != nil {
 		panic(Failure{"service_already_started"})
@@ -331,6 +394,7 @@ func (h *Harness) Start(extra ...string) Object {
 	h.processDone = make(chan error, 1)
 	process := h.Process
 	done := h.processDone
+	// Collect the test broker exit status.
 	go func() { done <- process.Wait() }()
 	timeout := 8 * time.Second
 	for _, argument := range extra {
@@ -351,7 +415,9 @@ func (h *Harness) Start(extra ...string) Object {
 		default:
 		}
 		var health Object
+		// Read the health reply without failing the startup poll.
 		func() {
+			// Allow the startup poll to retry an unavailable health endpoint.
 			defer func() { _ = recover() }()
 			status, value := h.Request("GET", "/v1/health", nil, nil, nil)
 			if status == 200 {
@@ -365,6 +431,8 @@ func (h *Harness) Start(extra ...string) Object {
 	}
 	panic(Failure{"service_start_timeout"})
 }
+
+// Stop stops the test broker and retain its output.
 func (h *Harness) Stop(crash bool) {
 	if h.Process == nil {
 		return
@@ -408,6 +476,7 @@ func (h *Harness) Stop(crash bool) {
 	}
 }
 
+// ServiceAlive checks whether the test broker is still running.
 func (h *Harness) ServiceAlive() bool {
 	if h.Process == nil {
 		return false
@@ -420,6 +489,8 @@ func (h *Harness) ServiceAlive() bool {
 		return true
 	}
 }
+
+// WaitJob waits for a job to enter the requested terminal or nonterminal state.
 func (h *Harness) WaitJob(id string, terminal bool) Object {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -433,6 +504,8 @@ func (h *Harness) WaitJob(id string, terminal bool) Object {
 	}
 	panic(Failure{"job_transition_timeout"})
 }
+
+// BeginPartial starts a partial test upload and identify its acquiring job.
 func (h *Harness) BeginPartial(key string) (Object, net.Conn, string) {
 	_, before := h.Request("GET", "/v1/jobs", nil, nil, nil)
 	previous := map[string]bool{}
@@ -460,6 +533,8 @@ func (h *Harness) BeginPartial(key string) (Object, net.Conn, string) {
 	}
 	panic(Failure{"acquisition_not_observed"})
 }
+
+// Query reads rows from the test SQLite database.
 func (h *Harness) Query(query string, args ...any) [][]any {
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(h.Data, "state.sqlite")+"?mode=ro")
 	Must(err)

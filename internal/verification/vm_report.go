@@ -1,3 +1,4 @@
+// Verify VM report parsing and durable job results.
 package verification
 
 import (
@@ -5,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,8 +23,13 @@ type vmReportSuite struct {
 	cases                   []Object
 }
 
-func init()                       { Register("product-av-report", runVMReport); Register("report-contract", runVMReport) }
+// init registers the product AV report and report contract suites.
+func init() { Register("product-av-report", runVMReport); Register("report-contract", runVMReport) }
+
+// vmClone copies a JSON object through its encoded representation.
 func vmClone(value Object) Object { return Decode(Encoded(value)) }
+
+// vmReportFixtures writes the input files used by report verification.
 func vmReportFixtures(h *Harness) (string, Object) {
 	inputs := filepath.Join(h.Out, "inputs")
 	Must(os.Mkdir(inputs, 0700))
@@ -51,6 +58,8 @@ func vmReportFixtures(h *Harness) (string, Object) {
 	WriteJSON(filepath.Join(h.Out, "expected-binding.json"), binding)
 	return inputs, binding
 }
+
+// makeVMReport builds a synthetic VM report for the given input and result.
 func makeVMReport(inputs, name string, binding Object, started, detected bool) Object {
 	text := Read(filepath.Join(inputs, "plain.txt"))
 	original := Read(filepath.Join(inputs, name))
@@ -98,9 +107,13 @@ func makeVMReport(inputs, name string, binding Object, started, detected bool) O
 	result := Object{"schema_version": 1, "structure_status": "ACCEPT_FORMAT_STRUCTURE", "structure_checks_complete": true, "format_checks_complete": true, "required_checks_complete": false, "reason_codes": []string{}, "completed_checks": []string{"manifest"}, "archive_entry_count": len(manifest) - 1, "extracted_file_count": len(objects) - 1, "required_av_input_count": len(objects), "extracted_bytes": extracted, "manifest": manifest, "confirmed_rejections": []Object{}}
 	return vmClone(Object{"schema_version": 2, "event": "product_result", "job_id": vmReportJob, "attempt_id": vmReportAttempt, "policy_digest": "filegate-product-scan-v4", "input": Object{"sha256": Digest(original), "byte_size": len(original)}, "worker_uid": 65534, "report_complete": true, "manifest_complete": true, "av_process_status": engine["process_status"], "av_result": engine["av_result"], "result": result, "av": engine})
 }
+
+// vmReportJobValue builds the job state for a VM report case.
 func vmReportJobValue(report Object) Object {
 	return Object{"schema_version": "4", "job_id": vmReportJob, "attempt_id": vmReportAttempt, "phase": "INSPECTING", "verdict": "UNDECIDED", "intake_status": "COMMITTED", "reason_codes": []string{}, "execution_errors": []string{}, "input_receipt": Object{"object_id": vmReportObject, "sha256": Get(report, "input", "sha256"), "byte_size": Get(report, "input", "byte_size"), "content_available": true}, "release": Object{"eligible": false}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "coverage": Object{"profile_id": "filegate-standard-av-v1-unadopted", "required_checks_complete": false, "av_process_status": "not_started", "av_result": "pending", "av_coverage_assurance": "standard_engine_best_effort", "required_av_input_count": 0, "av_normal_result_count": 0, "known_limitations": []string{"AV_INTERNAL_LIMITS_NOT_FULLY_OBSERVABLE"}}, "confirmed_rejections": []Object{}, "runtime_cleanup_complete": false}
 }
+
+// invoke runs the report verifier and read its result.
 func (s *vmReportSuite) invoke(directory, name string, options Object, exit int) Object {
 	path := filepath.Join(directory, name+"-options.json")
 	WriteJSON(path, options)
@@ -117,6 +130,8 @@ func (s *vmReportSuite) invoke(directory, name string, options Object, exit int)
 	s.h.Check(name+"_stage0_closed", Get(value, "stage0_passed") == false)
 	return value
 }
+
+// decode checks decoding and report binding for the supplied case.
 func (s *vmReportSuite) decode(name string, report Object, accepted, bind bool, raw []byte) {
 	directory := filepath.Join(s.h.Out, name)
 	Must(os.Mkdir(directory, 0700))
@@ -141,6 +156,8 @@ func (s *vmReportSuite) decode(name string, report Object, accepted, bind bool, 
 	}
 	s.cases = append(s.cases, Object{"name": name, "kind": "decoder_only", "expected_accepted": accepted, "report_sha256": FileDigest(path), "passed": true})
 }
+
+// vmReportSnapshot reads the persisted database state for a report case.
 func vmReportSnapshot(h *Harness, directory, label string) Object {
 	copy := *h
 	copy.Data = filepath.Join(directory, "state")
@@ -161,7 +178,11 @@ func vmReportSnapshot(h *Harness, directory, label string) Object {
 	WriteJSON(filepath.Join(directory, label+"-database.json"), value)
 	return value
 }
+
+// reportRows reads the named row collection in a report snapshot.
 func reportRows(value Object, name string) []Object { rows, _ := value[name].([]Object); return rows }
+
+// durable verifies the job state persisted for a report case.
 func (s *vmReportSuite) durable(name string, report Object, cancel bool) {
 	h := s.h
 	directory := filepath.Join(h.Out, name)
@@ -200,14 +221,27 @@ func (s *vmReportSuite) durable(name string, report Object, cancel bool) {
 	h.Check(name+"_settled_restart_stable", Equal(vmReportSnapshot(h, directory, "final"), settled))
 	s.cases = append(s.cases, Object{"name": name, "kind": "synthetic_report_and_isolated_database", "passed": true, "no_vm_launched": true, "state_retained": filepath.Join(directory, "state"), "database_sha256": FileDigest(filepath.Join(directory, "state/state.sqlite"))})
 }
+
+// runVMReport verifies report validation and persistence with synthetic fixtures.
 func runVMReport(h *Harness) {
 	validator, report, main := filepath.Join(h.Root, "internal/broker/av_report.go"), filepath.Join(h.Root, "internal/broker/report.go"), filepath.Join(h.Root, "cmd/filegate/main.go")
 	source := ReplaceOnce(string(Read(validator)), "\t\"bytes\"\n", "\t\"bytes\"\n\t\"context\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"time\"\n") + vmReportDriver
 	mainSource := ReplaceOnce(string(Read(main)), "\tos.Exit(run(os.Args[1:]))", "\tif len(os.Args)==3 && os.Args[1]==\"report-fixture-driver\" { if err:=broker.RunAVReportFixture(os.Args[2]);err!=nil { fmt.Fprintln(os.Stderr,err);os.Exit(2) };return }\n\tos.Exit(run(os.Args[1:]))")
+	// Synthetic reports must run with the acceptance gate closed even after product adoption.
+	types := filepath.Join(h.Root, "internal/broker/types.go")
+	typesSource := string(Read(types))
+	stage0 := regexp.MustCompile(`(?m)^[ \t]*Stage0Passed[ \t]*=[ \t]*(?:true|false)$`).FindAllString(typesSource, -1)
+	h.Check("av-report_stage0_declaration", len(stage0) == 1)
 	binary := filepath.Join(h.Out, "filegate-report-fixture")
-	BuildOverlay(h, "av-report", binary, map[string]string{validator: source, report: ReplaceOnce(string(Read(report)), "validateAVReport(r, report.AV, expected)", "validateAVReport(r, report.AV, avReportFixtureExpected)"), main: mainSource})
+	BuildOverlay(h, "av-report", binary, map[string]string{
+		validator: source,
+		report:    ReplaceOnce(string(Read(report)), "validateAVReport(r, report.AV, expected)", "validateAVReport(r, report.AV, avReportFixtureExpected)"),
+		main:      mainSource,
+		types:     ReplaceOnce(typesSource, stage0[0], "\tStage0Passed = false"),
+	})
 	inputs, binding := vmReportFixtures(h)
 	s := &vmReportSuite{h: h, binary: binary, binding: filepath.Join(h.Out, "expected-binding.json"), inputs: inputs}
+	// Build a synthetic report for a given case.
 	makeReport := func(name string, started, detected bool) Object {
 		return makeVMReport(inputs, name, binding, started, detected)
 	}
@@ -261,12 +295,99 @@ func runVMReport(h *Harness) {
 		source Object
 		mutate func(Object)
 	}{
-		{"old-report-version", plain, func(v Object) { v["schema_version"] = 1 }}, {"wrong-job", plain, func(v Object) { v["job_id"] = "job_" + strings.Repeat("d", 32) }}, {"missing-av-field", plain, func(v Object) { delete(Map(v, "av"), "results_complete") }}, {"null-av-boolean", plain, func(v Object) { Map(v, "av")["binding_verified"] = nil }}, {"null-objects", plain, func(v Object) { Map(v, "av")["objects"] = nil }}, {"missing-binding-field", plain, func(v Object) { delete(Map(v, "av", "binding"), "fixture_definitions_only") }}, {"null-binding-field", plain, func(v Object) { Map(v, "av", "binding")["observation_sha256"] = nil }}, {"binding-mismatch", plain, func(v Object) { Map(v, "av", "binding")["profile_sha256"] = strings.Repeat("0", 64) }},
-		{"missing-object-field", plain, func(v Object) { delete(Map(List(v, "av", "objects")[0]), "input_verified") }}, {"null-object-field", plain, func(v Object) { Map(List(v, "av", "objects")[0])["byte_size"] = nil }}, {"object-id-mismatch", plain, func(v Object) { Map(List(v, "av", "objects")[0])["object_id"] = "object_000009" }}, {"object-hash-mismatch", plain, func(v Object) { Map(List(v, "av", "objects")[0])["sha256"] = strings.Repeat("0", 64) }}, {"object-size-mismatch", plain, func(v Object) { Map(List(v, "av", "objects")[0])["byte_size"] = 1 }}, {"normal-count-mismatch", plain, func(v Object) { Map(v, "av")["normal_result_count"] = 0 }}, {"required-count-mismatch", plain, func(v Object) { Map(v, "av")["required_input_count"] = 2 }}, {"duplicate-object", mixed, func(v Object) { List(v, "av", "objects")[1] = vmClone(Map(List(v, "av", "objects")[0])) }}, {"empty-file-omitted", mixed, func(v Object) {
-			rows := List(v, "av", "objects")
-			Map(v, "av")["objects"] = append(rows[:1], rows[2:]...)
-		}}, {"empty-directory-included", mixed, func(v Object) { Map(List(v, "av", "objects")[1])["object_id"] = "object_000004" }},
-		{"clean-with-exit-one", plain, func(v Object) { Map(v, "av")["exit_code"] = 1 }}, {"detected-with-exit-zero", detected, func(v Object) { Map(v, "av")["exit_code"] = 0 }}, {"completed-with-exit-two", plain, func(v Object) { Map(v, "av")["exit_code"] = 2 }}, {"incorrect-completion", plain, func(v Object) { Map(v, "av")["results_complete"] = false }}, {"missing-detection", detected, func(v Object) { Map(v, "av")["confirmed_detections"] = []Object{} }}, {"detection-hash-mismatch", detected, func(v Object) { Map(List(v, "av", "confirmed_detections")[0])["sha256"] = strings.Repeat("0", 64) }}, {"missing-detection-field", detected, func(v Object) { delete(Map(List(v, "av", "confirmed_detections")[0]), "signature_sha256") }}, {"null-detection-field", detected, func(v Object) { Map(List(v, "av", "confirmed_detections")[0])["byte_size"] = nil }}, {"extra-reason", plain, func(v Object) { Map(v, "av")["reason_codes"] = []string{"SCANNER_ERROR"} }}, {"stdout-overflow-completed", plain, func(v Object) { Map(v, "av")["stdout_bytes"] = (4 << 20) + 1 }}, {"empty-stream-hash-mismatch", plain, func(v Object) { Map(v, "av")["stderr_sha256"] = strings.Repeat("0", 64) }}, {"not-started-with-binding", makeReport("plain.txt", false, false), func(v Object) { Map(v, "av")["binding"] = vmClone(Map(plain, "av", "binding")) }},
+		{"old-report-version", plain,
+			// Use an older report version.
+			func(v Object) { v["schema_version"] = 1 }},
+		{"wrong-job", plain,
+			// Refer to a different job.
+			func(v Object) { v["job_id"] = "job_" + strings.Repeat("d", 32) }},
+		{"missing-av-field", plain,
+			// Omit a mandatory AV result field.
+			func(v Object) { delete(Map(v, "av"), "results_complete") }},
+		{"null-av-boolean", plain,
+			// Use a null value for an AV flag.
+			func(v Object) { Map(v, "av")["binding_verified"] = nil }},
+		{"null-objects", plain,
+			// Use a null object list.
+			func(v Object) { Map(v, "av")["objects"] = nil }},
+		{"missing-binding-field", plain,
+			// Omit a required binding field.
+			func(v Object) { delete(Map(v, "av", "binding"), "fixture_definitions_only") }},
+		{"null-binding-field", plain,
+			// Use a null value for a binding field.
+			func(v Object) { Map(v, "av", "binding")["observation_sha256"] = nil }},
+		{"binding-mismatch", plain,
+			// Use a different report binding.
+			func(v Object) { Map(v, "av", "binding")["profile_sha256"] = strings.Repeat("0", 64) }},
+		{"missing-object-field", plain,
+			// Omit a required scanned-object field.
+			func(v Object) { delete(Map(List(v, "av", "objects")[0]), "input_verified") }},
+		{"null-object-field", plain,
+			// Use a null value for a scanned-object field.
+			func(v Object) { Map(List(v, "av", "objects")[0])["byte_size"] = nil }},
+		{"object-id-mismatch", plain,
+			// Use an object ID outside the expected manifest.
+			func(v Object) { Map(List(v, "av", "objects")[0])["object_id"] = "object_000009" }},
+		{"object-hash-mismatch", plain,
+			// Use a different object digest.
+			func(v Object) { Map(List(v, "av", "objects")[0])["sha256"] = strings.Repeat("0", 64) }},
+		{"object-size-mismatch", plain,
+			// Use a different object size.
+			func(v Object) { Map(List(v, "av", "objects")[0])["byte_size"] = 1 }},
+		{"normal-count-mismatch", plain,
+			// Report a different count of normally scanned objects.
+			func(v Object) { Map(v, "av")["normal_result_count"] = 0 }},
+		{"required-count-mismatch", plain,
+			// Report a different count of required objects.
+			func(v Object) { Map(v, "av")["required_input_count"] = 2 }},
+		{"duplicate-object", mixed,
+			// Report the same scanned object twice.
+			func(v Object) { List(v, "av", "objects")[1] = vmClone(Map(List(v, "av", "objects")[0])) }},
+		{"empty-file-omitted", mixed,
+			// Omit the empty file from the scan report.
+			func(v Object) {
+				rows := List(v, "av", "objects")
+				Map(v, "av")["objects"] = append(rows[:1], rows[2:]...)
+			}},
+		{"empty-directory-included", mixed,
+			// Include the empty directory in scanned objects.
+			func(v Object) { Map(List(v, "av", "objects")[1])["object_id"] = "object_000004" }},
+		{"clean-with-exit-one", plain,
+			// Pair a clean result with a conflicting exit status.
+			func(v Object) { Map(v, "av")["exit_code"] = 1 }},
+		{"detected-with-exit-zero", detected,
+			// Pair a detection with a conflicting exit status.
+			func(v Object) { Map(v, "av")["exit_code"] = 0 }},
+		{"completed-with-exit-two", plain,
+			// Pair a completed scan with a conflicting exit status.
+			func(v Object) { Map(v, "av")["exit_code"] = 2 }},
+		{"incorrect-completion", plain,
+			// Report inconsistent completion state.
+			func(v Object) { Map(v, "av")["results_complete"] = false }},
+		{"missing-detection", detected,
+			// Omit evidence for the reported detection.
+			func(v Object) { Map(v, "av")["confirmed_detections"] = []Object{} }},
+		{"detection-hash-mismatch", detected,
+			// Use a different digest for the detected object.
+			func(v Object) { Map(List(v, "av", "confirmed_detections")[0])["sha256"] = strings.Repeat("0", 64) }},
+		{"missing-detection-field", detected,
+			// Omit a required detection field.
+			func(v Object) { delete(Map(List(v, "av", "confirmed_detections")[0]), "signature_sha256") }},
+		{"null-detection-field", detected,
+			// Use a null value for a detection field.
+			func(v Object) { Map(List(v, "av", "confirmed_detections")[0])["byte_size"] = nil }},
+		{"extra-reason", plain,
+			// Include an extra reason in the synthetic report.
+			func(v Object) { Map(v, "av")["reason_codes"] = []string{"SCANNER_ERROR"} }},
+		{"stdout-overflow-completed", plain,
+			// Report completion despite truncated scanner output.
+			func(v Object) { Map(v, "av")["stdout_bytes"] = (4 << 20) + 1 }},
+		{"empty-stream-hash-mismatch", plain,
+			// Use a different digest for empty scanner output.
+			func(v Object) { Map(v, "av")["stderr_sha256"] = strings.Repeat("0", 64) }},
+		{"not-started-with-binding", makeReport("plain.txt", false, false),
+			// Attach a binding to a scan that did not start.
+			func(v Object) { Map(v, "av")["binding"] = vmClone(Map(plain, "av", "binding")) }},
 	}
 	for _, test := range mutations {
 		value := vmClone(test.source)
